@@ -1,8 +1,8 @@
-// P Food'z Cafe — service worker (v14)
+// P Food'z Cafe — service worker (v15)
 // HTML: NETWORK-FIRST — har baar naya version, offline hone par hi cache se
 // Baaki same-origin files: stale-while-revalidate
 // Cross-origin (Render backend API, Google Fonts, Chart.js): kabhi cache nahi
-const CACHE_NAME = 'pfp-cafe-shell-v14';   // version badalte hi purana cache auto-delete
+const CACHE_NAME = 'pfp-cafe-shell-v15';   // version badalte hi purana cache auto-delete
 const APP_SHELL = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
