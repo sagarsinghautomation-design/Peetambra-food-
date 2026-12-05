@@ -29,7 +29,7 @@ const S = {
   PRODUCTS: "Product & Stock Master", ATTENDANCE: "Attendance", DEMAND: "Demand",
   PO: "Purchase Orders", STAFF: "Staff", WHLOG: "Warehouse Entry Log",
   CYLINDER: "Cylinder Entry", SETTINGS: "Settings", RATEHIST: "Rate History", MSG: "Messages", COMPLAINT: "Complaints",
-  PPDAY: "Petpooja Daily Sales", PPORD: "Petpooja Orders", ITEMREQ: "Item Requests",
+  PPDAY: "Petpooja Daily Sales", PPORD: "Petpooja Orders", ITEMREQ: "Item Requests", EXPENSE: "Expenses",
 };
 
 // =================== HELPERS ===================
@@ -233,7 +233,7 @@ async function readRowByHeaders(sheetName, row, wanted, aliases) {
 }
 
 // =================== CACHE ===================
-const TTL = { itemreq: 10, complaints: 10, messages: 10, complaints: 10, demands: 15, attendance: 20, products: 20, po: 20, po_batches: 20, mpo: 20, whlog: 20, cyl: 20, staff: 60, vendors: 60, settings: 60, ratehist: 60 };
+const TTL = { itemreq: 10, complaints: 10, messages: 10, expenses: 10, demands: 15, attendance: 20, products: 20, po: 20, po_batches: 20, mpo: 20, whlog: 20, cyl: 20, staff: 60, vendors: 60, settings: 60, ratehist: 60 };
 let DATA_VER = 1; // har write par badhta hai — frontend isse turant refresh karta hai
 async function cached(key, builder) {
   const hit = cache.get(key); if (hit !== undefined) return hit;
@@ -457,7 +457,7 @@ function extraUnitOf(item, unit) { return parseExtraUnits(item["Extra Units"]).f
 async function readStaff() { return rowsToObjects(await readRange(S.STAFF)); }
 
 async function readDemands() {
-  const rows = await readRange(S.DEMAND, "A1:Q", "UNFORMATTED_VALUE");
+  const rows = await readRange(S.DEMAND, "A1:U", "UNFORMATTED_VALUE");
   return rows.slice(1).reverse().map((r, i) => ({
     _row: rows.length - i, "Demand ID": r[0] || "",
     Timestamp: normalizeDateTime(r[1]),
@@ -468,6 +468,7 @@ async function readDemands() {
     Feedback: r[12] || "", "Feedback At": normalizeDateTime(r[13]),
     "Approved By": r[14] || "",
     Rate: money(r[15]), Amount: money(r[16]),
+    Source: r[17] || "", "Market Qty": r[18] === undefined ? "" : r[18], "Market Rate": money(r[19]), "Market Amount": money(r[20]),
   })).filter(d => d["Demand ID"] || d["Item Name"]);
 }
 
@@ -644,7 +645,7 @@ async function readAttendance() {
   const headers = rows[0].map(h => String(h).trim());
   const out = [];
   for (let i = 1; i < rows.length; i++) {
-    const r = rows[i]; const obj = { _row: i + 2 };
+    const r = rows[i]; const obj = { _row: i + 1 };
     headers.forEach((h, idx) => { if (h) obj[h] = r[idx]; });
     obj["Date"] = normalizeDate(obj["Date"]);
     obj["IN Time"] = normalizeDateTime(obj["IN Time"], obj["Date"]);
@@ -765,6 +766,9 @@ const WRITE_ROLES = {
   saveDemandFeedback: ["Cashier", "Supervisor", "Hero"], approveDemands: ["Cashier", "Supervisor", "Hero"], approveDemand: ["Cashier", "Supervisor", "Hero"],
   rejectDemands: ["Cashier", "Supervisor", "Hero"], rejectDemand: ["Cashier", "Supervisor", "Hero"],
   updateCylinderPrice: ["User", "Cashier", "Supervisor", "Hero"], addCylinderEntry: ["User", "Cashier", "Supervisor", "Hero"],
+  // 🆕 Expense (kharcha) — Supervisor maangta hai, Admin/Hero approve karke paise bhejte hain
+  addExpense: ["Supervisor"], uploadExpenseReceipt: ["Supervisor"],
+  decideExpense: ["Admin", "Hero"], markExpensePaid: ["Admin", "Hero"], reopenExpenseReceipt: ["Admin", "Hero"],
 };
 // =================== 🔐 LOGIN TOKEN (har request par pehchaan) ===================
 // Login par server ek signed token deta hai — app use phone mein rakhta hai aur har request ke saath bhejta hai.
@@ -899,9 +903,9 @@ let DEMAND_HDR_OK = false;
 async function ensureDemandHeaders() {
   if (DEMAND_HDR_OK) return;
   try {
-    await ensureCols(S.DEMAND, 17);
-    const h = (await readRange(S.DEMAND, "O1:Q1", "FORMATTED_VALUE"))[0] || [];
-    const want = ["Approved By", "Rate (₹/unit)", "Amount (₹)"];
+    await ensureCols(S.DEMAND, 21);
+    const h = (await readRange(S.DEMAND, "O1:U1", "FORMATTED_VALUE"))[0] || [];
+    const want = ["Approved By", "Rate (₹/unit)", "Amount (₹)", "Source", "Market Qty", "Market Rate (₹/unit)", "Market Amount (₹)"];
     const cells = [];
     want.forEach((w, i) => { if (!String(h[i] || "").trim()) cells.push({ row: 1, col: 15 + i, value: w }); });
     await batchWrite(S.DEMAND, cells);
@@ -909,7 +913,7 @@ async function ensureDemandHeaders() {
   } catch (e) { console.error("Demand headers:", e.message); }
 }
 async function readDemandRow(row) {
-  return (await readRange(S.DEMAND, `A${row}:Q${row}`, "UNFORMATTED_VALUE"))[0] || [];
+  return (await readRange(S.DEMAND, `A${row}:U${row}`, "UNFORMATTED_VALUE"))[0] || [];
 }
 function whoLabel(name, role) {
   const n = String(name || "").trim(); const r = String(role || "").trim();
@@ -922,6 +926,7 @@ async function handleAddDemand(p) {
   const role = await roleOf(p);
   const item = await findProduct(p.itemName);
   if (!item) throw new Error(`"${p.itemName}" list mein nahi hai — Hero se item banwao.`);
+  if (role === "Supervisor" && !isDaily(item["Stock Type"])) throw new Error("Supervisor sirf Daily Market item ki demand daal sakta hai — Stocked item ki demand Cashier daalta hai.");
   const qty = num(p.qty); if (!(qty > 0)) throw new Error("Valid quantity daalo");
   const unit = checkUnit(item, p.unit, role);
   await ensureDemandHeaders();
@@ -946,7 +951,7 @@ async function approveOne(it, role, by) {
   if (!item) throw new Error(`"${itemName}" Product Master mein nahi mila — Hero se item check karwao.`);
   const daily = isDaily(item["Stock Type"]);
   if (role) {
-    if (daily && !["Cashier", "Hero"].includes(role)) throw new Error("Daily-Market demand Cashier (ya Hero) approve karta hai.");
+    if (daily && !["Cashier", "Supervisor", "Hero"].includes(role)) throw new Error("Daily-Market demand Cashier / Supervisor (ya Hero) approve karta hai.");
     if (!daily && !["Supervisor", "Hero"].includes(role)) throw new Error("Stocked demand sirf Supervisor (ya Hero) approve kar sakta hai.");
   }
   let unit;
@@ -964,12 +969,37 @@ async function approveOne(it, role, by) {
   }
   const nowIso = toISTISO(new Date());
   const native = toNative(item, approved, unit);
-  let product = item, warning = "", productDelta = 0;
+  let product = item, warning = "", productDelta = 0, beforeProd = null;
+  // 🆕 BAHAR SE (Market / Loose) — Stocked item godown mein kam / khatam ho aur Supervisor bahar se laakar de.
+  // marketQty = approved qty ka wo hissa jo godown se nahi, bahar se aaya (same unit mein).
+  //   Approved += poori approved qty   |   Purchase += marketQty   →   Current = Opening + Purchase − Approved
+  //   Net asar godown par sirf (approved − marketQty) ka hota hai, isliye stock kabhi galat minus nahi hota.
+  let mkQty = 0, mkRate = "", mkAmount = "", mkNative = 0;
+  if (!daily && approved > 0 && it.marketQty !== undefined && String(it.marketQty).trim() !== "") {
+    mkQty = round3(num(it.marketQty));
+    if (mkQty < 0) throw new Error(`${itemName}: bahar se laayi qty negative nahi ho sakti.`);
+    if (mkQty > round3(approved)) throw new Error(`${itemName}: bahar se laayi qty (${mkQty}) approve qty (${approved}) se zyada nahi ho sakti.`);
+    if (mkQty > 0) {
+      mkRate = money(it.marketRate); mkAmount = money(it.marketAmount);
+      const okR = mkRate !== "" && mkRate > 0, okA = mkAmount !== "" && mkAmount > 0;
+      if (!okR && !okA) throw new Error(`${itemName}: bahar se liya hai to rate ya kul amount daalna zaroori hai.`);
+      if (!okR) mkRate = round2(mkAmount / mkQty);
+      if (!okA) mkAmount = round2(mkRate * mkQty);
+      mkNative = Math.min(toNative(item, mkQty, unit), native);
+    }
+  }
   if (!daily && native > 0) {
     // Stocked: Approved Demand Qty (J) mein Unit (pcs) ke hisaab se jodo, K = Unit
-    const res = await mutateProduct({ name: itemName }, (b, C) => ({ [C.APPROVED]: round3(b["Approved Demand Qty by supervisor"] + native), [C.APPROVEDUNIT]: b.Unit }));
-    product = res.after; productDelta = native;
-    if (product["Current Stock"] < 0) warning = `${itemName}: approve ke baad stock ${product["Current Stock"]} ${product.Unit} (minus) ho gaya — Warehouse/Purchase entry check karo.`;
+    const res = await mutateProduct({ name: itemName }, (b, C) => {
+      const ch = { [C.APPROVED]: round3(b["Approved Demand Qty by supervisor"] + native), [C.APPROVEDUNIT]: b.Unit };
+      if (mkNative > 0) {
+        ch[C.PURCHASE] = round3(b["Purchase Stock  QTy"] + mkNative); ch[C.PURCHASEUNIT] = b.Unit;   // bahar se aaya maal = purchase
+        ch[C.RATE] = mkRate; ch[C.RATEUNIT] = unit;                                                  // latest market rate
+      }
+      return ch;
+    });
+    product = res.after; productDelta = native; beforeProd = res.before;
+    if (product["Current Stock"] < 0) warning = `${itemName}: approve ke baad stock ${product["Current Stock"]} ${product.Unit} (minus) ho gaya — bahar se laayi qty daalo ya Manual Purchase entry karo.`;
   } else if (daily && rate !== "") {
     // Daily Market: Product Master ka Rate + Unit of rate update, purana→naya Rate History mein
     const res = await mutateProduct({ name: itemName }, (b, C) => {
@@ -989,16 +1019,45 @@ async function approveOne(it, role, by) {
   if (by) cells.push({ row, col: 15, value: by });
   if (rate !== "") cells.push({ row, col: 16, value: rate }, { row, col: 17, value: amount });
   if (fb) cells.push({ row, col: 13, value: fb }, { row, col: 14, value: nowIso });
-  try { await batchWrite(S.DEMAND, cells); }
-  catch (e) {
-    if (productDelta) { try { await mutateProduct({ name: itemName }, (b, C) => ({ [C.APPROVED]: round3(b["Approved Demand Qty by supervisor"] - productDelta) })); } catch (_) {} }
+  if (!daily && approved > 0) {
+    cells.push({ row, col: 18, value: mkQty <= 0 ? "Godown" : (mkQty >= round3(approved) ? "Market" : "Godown + Market") });
+    if (mkQty > 0) cells.push({ row, col: 19, value: mkQty }, { row, col: 20, value: mkRate }, { row, col: 21, value: mkAmount });
+  }
+  let mpoRow = 0;
+  try {
+    if (mkNative > 0) {
+      // Purchase Orders sheet mein pakka record (MPO-…) — Manual Purchase list mein bhi dikhega, demand se linked
+      const mpoId = "MPO-" + Date.now() + "-" + Math.floor(Math.random() * 90 + 10);
+      mpoRow = await appendByHeaders(S.PO, {
+        "PO ID": mpoId, "Timestamp": nowIso, "Item Name": itemName, "Category": item.Category || "", "Unit": unit, "Qty Ordered": mkQty,
+        "Status": "Received (Manual)", "Requested By": by || "", "Notes": `Market se (loose) — demand ${d[0] || ("row " + row)}`, "Vendor": "Market (Bahar se)",
+        "Rate": mkRate, "Unit of rate": unit, "Expiry Date": "", "Qty (pcs)": mkNative, "Source Demand": d[0] || ("row " + row), "Amount": mkAmount,
+      }, PO_ALIAS);
+      invalidate("po", "po_batches", "mpo");
+    }
+    await batchWrite(S.DEMAND, cells);
+  } catch (e) {
+    if (productDelta) {
+      try {
+        await mutateProduct({ name: itemName }, (b, C) => {
+          const ch = { [C.APPROVED]: round3(b["Approved Demand Qty by supervisor"] - productDelta) };
+          if (mkNative > 0) {
+            ch[C.PURCHASE] = round3(b["Purchase Stock  QTy"] - mkNative);
+            if (beforeProd) { ch[C.RATE] = beforeProd.Rate === undefined ? "" : beforeProd.Rate; ch[C.RATEUNIT] = beforeProd["Unit of rate"] || ""; }
+          }
+          return ch;
+        });
+      } catch (_) {}
+    }
+    if (mpoRow) { try { await writeByHeaders(S.PO, mpoRow, { "Status": "Cancelled", "Last Edited": toISTISO(new Date()) }, PO_ALIAS); invalidate("po", "po_batches", "mpo"); } catch (_) {} }
     throw e;
   }
+  if (mkNative > 0 && beforeProd) logRateChange(itemName, beforeProd.Rate, mkRate, unit, "Market purchase (demand)", by, d[0] || "");
   cache.del("demands"); DATA_VER++;   // status sheet mein likh gaya — turant fresh dikhe
   // Auto-PO ab background mein (approve ko slow nahi karta) — app is result ko use nahi karta
   let autoPO = null;
   if (!daily) { checkAndCreateAutoPO(itemName).catch(e => console.error("AutoPO:", e.message)); }
-  return { autoPO, result: { row, ok: true, approvedQty: approved, unit, rate, amount, approvedBy: by, approvedAt: nowIso, warning, product } };
+  return { autoPO, result: { row, ok: true, approvedQty: approved, unit, rate, amount, approvedBy: by, approvedAt: nowIso, warning, product, marketQty: mkQty, marketRate: mkRate, marketAmount: mkAmount } };
 }
 
 async function handleApproveDemands(p) {
@@ -1045,7 +1104,7 @@ async function handleRejectDemands(p) {
         const it = await findProduct(String(d[3] || "").trim());
         const daily = it && isDaily(it["Stock Type"]);
         if (role && role !== "Hero") {
-          if (daily && role !== "Cashier") throw new Error("Daily-Market demand Cashier (ya Hero) reject karta hai.");
+          if (daily && !["Cashier", "Supervisor"].includes(role)) throw new Error("Daily-Market demand Cashier / Supervisor (ya Hero) reject karta hai.");
           if (!daily && role !== "Supervisor") throw new Error("Stocked demand sirf Supervisor (ya Hero) reject kar sakta hai.");
         }
         const after = await reduceProductDemand(String(d[3] || "").trim(), num(d[6]), d[5]);
@@ -1220,7 +1279,7 @@ function stockDeltaCells(kind, b, C, delta) {
   if (kind === "wh") return openingCells(b, b["Warehouse Stock Qty Opening STock"] + delta, C);
   return { [C.PURCHASE]: round3(b["Purchase Stock  QTy"] + delta), [C.PURCHASEUNIT]: b.Unit };
 }
-const MP_HDR = ["PO ID", "Timestamp", "Item Name", "Category", "Unit", "Qty Ordered", "Status", "Requested By", "Notes", "Vendor", "Rate", "Unit of rate", "Expiry Date", "Qty (pcs)", "Last Edited"];
+const MP_HDR = ["PO ID", "Timestamp", "Item Name", "Category", "Unit", "Qty Ordered", "Status", "Requested By", "Notes", "Vendor", "Rate", "Unit of rate", "Expiry Date", "Qty (pcs)", "Last Edited", "Source Demand"];
 
 async function addStockEntry(kind, p) {
   const role = await requireRole(p, ["Supervisor", "Hero"], kind === "wh" ? "Warehouse Stock Entry" : "Purchase entry");
@@ -1268,6 +1327,7 @@ async function editStockEntry(kind, p, del) {
     const e = await readRowByHeaders(sheet, row, H, kind === "wh" ? WH_ALIAS : PO_ALIAS);
     if (String(e["Status"] || "").trim() === "Cancelled" || String(e["Entered By"] || "").trim() === "Cancelled") throw new Error("Ye entry pehle hi delete ho chuki hai.");
     if (kind === "mp" && String(e["PO ID"] || "").indexOf("MPO-") !== 0) throw new Error("Ye manual purchase entry nahi hai.");
+    if (kind === "mp" && String(e["Source Demand"] || "").trim()) throw new Error("Ye purchase demand approve ke saath bani hai (Market se) — yahan edit/delete nahi ho sakti, warna Approved aur Purchase ka hisaab bigad jayega.");
     const t = parseIST(normalizeDateTime(e["Timestamp"]));
     if (role !== "Hero" && !isNaN(t) && Date.now() - t > ENTRY_EDIT_WINDOW_MS + GRACE_MS) throw new Error("1 ghanta ho gaya — entry lock ho chuki hai (sirf Hero badal sakta hai).");
     const item = await findProduct(e["Item Name"]);
@@ -1750,6 +1810,170 @@ async function handleUpdateComplaint(p) {
   await batchWrite(S.COMPLAINT, cells);
   invalidate("complaints");
   return { row, status: p.status || r[7], reply };
+}
+
+
+// =================== 🆕 EXPENSE REQUESTS (Supervisor → Admin/Hero → paise → receipt) ===================
+// Flow: Pending (Supervisor ne maanga) → Approved (green) / Rejected → Paid (Admin ne paise bheje, receipt baaki)
+//       → Completed (Supervisor ne receipt daali). Admin receipt galat lage to "Receipt dobara maango" → wapas Paid.
+// "Expenses" sheet apne aap banti hai. Photos Google Drive mein (attendance wale Apps Script se).
+const EXP_HDR = ["Exp ID", "Timestamp", "Requested By", "Requester ID", "Role", "Category", "Title", "Details", "Amount", "Proof URL",
+  "Status", "Approved Amount", "Admin Note", "Approved By", "Approved At",
+  "Paid Amount", "Payment Mode", "Payment Ref", "Payment Proof URL", "Paid By", "Paid At",
+  "Actual Spent", "Receipt URL", "Receipt Note", "Receipt At", "Last Updated"];
+const EXP_REQUESTERS = ["Supervisor"];
+const EXP_APPROVERS = ["Admin", "Hero"];
+const EXP_VIEW_ALL = ["Admin", "Hero", "Viewer"];
+const EXP_CATEGORIES = ["Machine Repair", "Gas / Fuel", "Bijli / Plumber", "Saaman / Bartan", "Transport", "Safai", "Aur kuch"];
+const EXP_MODES = ["UPI", "Bank Transfer", "Cash", "Other"];
+function sheetTxt(v) { const t = String(v === undefined || v === null ? "" : v); return /^[=+\-@]/.test(t) ? "'" + t : t; }   // "=..." formula na bane
+async function readExpenses() {
+  const m = await sheetMeta();
+  if (!m[S.EXPENSE]) return [];
+  const objs = rowsToObjects(await readRange(S.EXPENSE, "A1:ZZ", "FORMATTED_VALUE"));
+  objs.forEach(o => {
+    ["Timestamp", "Approved At", "Paid At", "Receipt At", "Last Updated"].forEach(k => { o[k] = normalizeDateTime(o[k]); });
+    ["Amount", "Approved Amount", "Paid Amount", "Actual Spent"].forEach(k => { o[k] = money(o[k]); });
+    o.Status = o.Status || "Pending";
+  });
+  return objs.filter(o => o["Exp ID"]).reverse();
+}
+// 1-3 photos (base64) → Drive URLs (newline se jude). Koi bhi fail hui to error — adhoora proof save nahi hota.
+async function uploadExpensePhotos(list, uid, tag) {
+  const arr = (Array.isArray(list) ? list : (list ? [list] : [])).filter(x => typeof x === "string" && x.length > 50).slice(0, 3);
+  const urls = [];
+  for (let i = 0; i < arr.length; i++) {
+    const u = await uploadPhotoToDrive(arr[i], uid, tag + "_" + (i + 1));
+    if (!u) throw new Error("Photo upload nahi hui (" + (i + 1) + "/" + arr.length + ") — internet check karke dobara try karo.");
+    urls.push(u);
+  }
+  return urls;
+}
+async function expRow(row, expId) {
+  row = Number(row); if (!row || row < 2) throw new Error("Invalid expense");
+  const r = await readRowByHeaders(S.EXPENSE, row, EXP_HDR);
+  if (!r["Exp ID"]) throw new Error("Expense nahi mila — page refresh karo");
+  if (expId && String(r["Exp ID"]) !== String(expId)) throw new Error("Sheet badal gayi hai — page refresh karke dobara try karo.");
+  r.Status = String(r.Status || "Pending").trim();
+  return r;
+}
+async function handleGetExpenses(p) {
+  const me = await staffOf(p);
+  if (!me) throw new Error("Login karo");
+  const role = String(me.Permission || "").trim();
+  const all = await cached("expenses", readExpenses);
+  if (EXP_VIEW_ALL.includes(role)) return all.slice(0, 1500);
+  const uid = String(me.User || "").toLowerCase().trim();
+  return all.filter(e => String(e["Requester ID"] || "").toLowerCase().trim() === uid).slice(0, 300);
+}
+async function handleAddExpense(p) {
+  const role = await requireRole(p, EXP_REQUESTERS, "Expense request");
+  const me = await staffOf(p);
+  const title = String(p.title || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const details = String(p.details || "").trim().slice(0, 2000);
+  const amount = round2(num(p.amount));
+  const category = EXP_CATEGORIES.includes(p.category) ? p.category : "Aur kuch";
+  if (!title) throw new Error("Kharcha kis cheez ka hai — short title likho");
+  if (!details) throw new Error("Poori detail likho (kya hua, kahan, kyun)");
+  if (!(amount > 0)) throw new Error("Amount 0 se zyada daalo");
+  if (amount > 1000000) throw new Error("Amount bahut bada hai — check karo");
+  const photos = Array.isArray(p.photos) ? p.photos : [];
+  if (!photos.length) throw new Error("Proof ki photo zaroori hai (bill / estimate / kharab machine ki photo)");
+  const urls = await uploadExpensePhotos(photos, me.User, "exp");
+  await ensureSheet(S.EXPENSE, EXP_HDR);
+  const now = toISTISO(new Date());
+  const id = "EXP-" + Date.now() + "-" + Math.floor(Math.random() * 90 + 10);
+  const row = await appendByHeaders(S.EXPENSE, {
+    "Exp ID": id, "Timestamp": now, "Requested By": me.Name || me.User, "Requester ID": me.User, "Role": role,
+    "Category": category, "Title": sheetTxt(title), "Details": sheetTxt(details), "Amount": amount, "Proof URL": urls.join("\n"),
+    "Status": "Pending", "Last Updated": now,
+  });
+  invalidate("expenses");
+  return { id, row, amount };
+}
+// Admin/Hero: approve (amount badal sakte hain) ya reject (wajah zaroori)
+async function handleDecideExpense(p) {
+  await requireRole(p, EXP_APPROVERS, "Expense approve/reject");
+  const me = await staffOf(p);
+  const decision = p.decision === "Rejected" ? "Rejected" : "Approved";
+  return withLock("expense:" + Number(p.row), async () => {
+    const r = await expRow(p.row, p.expId);
+    if (r.Status !== "Pending") throw new Error("Ye request pehle hi " + r.Status + " ho chuki hai.");
+    const note = String(p.note || "").trim().slice(0, 500);
+    const now = toISTISO(new Date());
+    const upd = { "Status": decision, "Admin Note": sheetTxt(note), "Approved By": me.Name, "Approved At": now, "Last Updated": now };
+    if (decision === "Rejected") {
+      if (!note) throw new Error("Reject ki wajah likho (Supervisor ko dikhegi)");
+    } else {
+      const amt = (p.approvedAmount === undefined || String(p.approvedAmount).trim() === "") ? num(r.Amount) : round2(num(p.approvedAmount));
+      if (!(amt > 0)) throw new Error("Approve amount 0 se zyada daalo");
+      upd["Approved Amount"] = amt;
+    }
+    await writeByHeaders(S.EXPENSE, Number(p.row), upd);
+    invalidate("expenses");
+    return { row: Number(p.row), status: decision };
+  });
+}
+// Admin/Hero: paise bhej diye (UPI/Bank/Cash + UTR + screenshot optional) → ab Supervisor ki receipt baaki
+async function handleMarkExpensePaid(p) {
+  await requireRole(p, EXP_APPROVERS, "Payment mark");
+  const me = await staffOf(p);
+  return withLock("expense:" + Number(p.row), async () => {
+    const r = await expRow(p.row, p.expId);
+    if (r.Status !== "Approved") throw new Error(r.Status === "Pending" ? "Pehle approve karo." : "Ye request " + r.Status + " hai — payment mark nahi ho sakta.");
+    const amt = (p.paidAmount === undefined || String(p.paidAmount).trim() === "") ? num(r["Approved Amount"] || r.Amount) : round2(num(p.paidAmount));
+    if (!(amt > 0)) throw new Error("Bheja gaya amount 0 se zyada daalo");
+    const mode = EXP_MODES.includes(p.mode) ? p.mode : "UPI";
+    const ref = String(p.ref || "").trim().slice(0, 80);
+    const urls = await uploadExpensePhotos(p.photos, me.User, "exppay");
+    const now = toISTISO(new Date());
+    await writeByHeaders(S.EXPENSE, Number(p.row), {
+      "Status": "Paid", "Paid Amount": amt, "Payment Mode": mode, "Payment Ref": sheetTxt(ref), "Payment Proof URL": urls.join("\n"),
+      "Paid By": me.Name, "Paid At": now, "Last Updated": now,
+    });
+    invalidate("expenses");
+    return { row: Number(p.row), status: "Paid", paidAmount: amt };
+  });
+}
+// Supervisor: paise milne ke baad asli bill / receipt upload → Completed
+async function handleUploadExpenseReceipt(p) {
+  await requireRole(p, EXP_REQUESTERS, "Receipt upload");
+  const me = await staffOf(p);
+  return withLock("expense:" + Number(p.row), async () => {
+    const r = await expRow(p.row, p.expId);
+    if (String(r["Requester ID"] || "").toLowerCase().trim() !== String(me.User).toLowerCase().trim()) throw new Error("Ye aapki request nahi hai.");
+    if (r.Status !== "Paid") throw new Error(r.Status === "Completed" ? "Receipt pehle hi lag chuki hai." : "Abhi paise nahi bheje gaye — receipt baad mein lagao.");
+    const photos = Array.isArray(p.photos) ? p.photos : [];
+    if (!photos.length) throw new Error("Receipt / bill ki photo zaroori hai");
+    const actual = String(p.actualSpent === undefined ? "" : p.actualSpent).trim() === "" ? "" : round2(num(p.actualSpent));
+    if (actual !== "" && !(actual >= 0)) throw new Error("Asal kharcha sahi daalo");
+    const urls = await uploadExpensePhotos(photos, me.User, "exprcpt");
+    const now = toISTISO(new Date());
+    await writeByHeaders(S.EXPENSE, Number(p.row), {
+      "Status": "Completed", "Actual Spent": actual, "Receipt URL": urls.join("\n"),
+      "Receipt Note": sheetTxt(String(p.note || "").trim().slice(0, 500)), "Receipt At": now, "Last Updated": now,
+    });
+    invalidate("expenses");
+    return { row: Number(p.row), status: "Completed" };
+  });
+}
+// Admin/Hero: receipt sahi nahi / dhundhli → wapas "Paid" (receipt baaki), wajah Admin Note mein
+async function handleReopenExpenseReceipt(p) {
+  await requireRole(p, EXP_APPROVERS, "Receipt wapas maangna");
+  const me = await staffOf(p);
+  return withLock("expense:" + Number(p.row), async () => {
+    const r = await expRow(p.row, p.expId);
+    if (r.Status !== "Completed") throw new Error("Sirf Completed request ki receipt dobara maangi ja sakti hai.");
+    const note = String(p.note || "").trim().slice(0, 300);
+    if (!note) throw new Error("Wajah likho (jaise: bill saaf nahi dikh raha)");
+    const now = toISTISO(new Date());
+    const prev = String(r["Admin Note"] || "").trim();
+    await writeByHeaders(S.EXPENSE, Number(p.row), {
+      "Status": "Paid", "Admin Note": sheetTxt(prev ? prev + "\n" : "") + "🔁 Receipt dobara (" + me.Name + "): " + note, "Last Updated": now,
+    });
+    invalidate("expenses");
+    return { row: Number(p.row), status: "Paid" };
+  });
 }
 
 
@@ -2236,6 +2460,12 @@ async function dispatchAction(action, payload) {
   else if (action === "sendMessage") data = await handleSendMessage(payload);
   else if (action === "replyMessage") data = await handleReplyMessage(payload);
   else if (action === "markMessageSeen") data = await handleMarkMessageSeen(payload);
+  else if (action === "getExpenses") data = await handleGetExpenses(payload);
+  else if (action === "addExpense") data = await handleAddExpense(payload);
+  else if (action === "decideExpense") data = await handleDecideExpense(payload);
+  else if (action === "markExpensePaid") data = await handleMarkExpensePaid(payload);
+  else if (action === "uploadExpenseReceipt") data = await handleUploadExpenseReceipt(payload);
+  else if (action === "reopenExpenseReceipt") data = await handleReopenExpenseReceipt(payload);
   else if (action === "getLowStockAlerts") {
     const products = await cached("products", readProducts);
     data = products.filter(p => {
@@ -2269,7 +2499,7 @@ async function dispatchAction(action, payload) {
   else if (action === "deleteManualPurchase") data = await editStockEntry("mp", payload, true);
   else if (action === "addDemand") data = await handleAddDemand(payload);
   else if (action === "approveDemands") data = await handleApproveDemands(payload);
-  else if (action === "approveDemand") data = await handleApproveDemands({ ...payload, items: [{ row: payload.row, approvedQty: payload.approvedQty, feedback: payload.feedback, unit: payload.unit, rate: payload.rate, amount: payload.amount }] });
+  else if (action === "approveDemand") data = await handleApproveDemands({ ...payload, items: [{ row: payload.row, approvedQty: payload.approvedQty, feedback: payload.feedback, unit: payload.unit, rate: payload.rate, amount: payload.amount, marketQty: payload.marketQty, marketRate: payload.marketRate, marketAmount: payload.marketAmount }] });
   else if (action === "rejectDemands") data = await handleRejectDemands(payload);
   else if (action === "rejectDemand") data = await handleRejectDemands({ ...payload, rows: [payload.row] });
   else if (action === "editDemand") data = await handleEditDemand(payload);
