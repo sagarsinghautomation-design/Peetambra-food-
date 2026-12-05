@@ -264,21 +264,21 @@ const NAV = {
   // from Supervisor entirely (Supervisor now sees demands read-only, same
   // as Admin does).
   Cashier: [
-    ['dashboard','📊','Dashboard'],['attendance','📷','Attendance'],['demand','📝','Canteen Demand'],['cylinder','🛢️','Cylinder Entry'],['complaints','📣','Admin ko Bolo'],
+    ['dashboard','📊','Dashboard'],['attendance','📷','Attendance'],['attfix','🕘','Attendance Correction'],['demand','📝','Canteen Demand'],['cylinder','🛢️','Cylinder Entry'],['complaints','📣','Admin ko Bolo'],
   ],
   // Hero = sab kuch: item banana/badalna, approve, entries, reports.
   Hero: [
     ['dashboard','📊','Dashboard'],['sales','💰','Petpooja Sales'],['reportsCenter','📑','Reports Download'],['items','🗂️','Item Master (Hero)'],['itemreq','🆕','Naye Item Requests'],['stock','📦','Stock & Products'],
     ['demand','📝','Canteen Demand'],['dmreport','🛒','Daily Market Kharcha'],['po','🧾','Purchase Orders'],
     ['cylinder','🛢️','Cylinder Report'],['reports','📈','Staff Hours & Reports'],['staff','👥','Staff Admin'],
-    ['attcontrol','🛠️','Staff Attendance & Timing'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],
+    ['attcontrol','🛠️','Staff Attendance & Timing'],['attfix','🕘','Attendance Correction'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],
   ],
   // 👁️ Viewer = Hero jaisa sab DEKH sakta hai (Staff Admin ke bina) — edit / save / delete kuch nahi
   Viewer: [
     ['dashboard','📊','Dashboard'],['sales','💰','Petpooja Sales'],['reportsCenter','📑','Reports Download'],['items','🗂️','Item Master'],['itemreq','🆕','Naye Item Requests'],['stock','📦','Stock & Products'],
     ['demand','📝','Canteen Demand'],['dmreport','🛒','Daily Market Kharcha'],['po','🧾','Purchase Orders'],
     ['cylinder','🛢️','Cylinder Report'],['reports','📈','Staff Hours & Reports'],
-    ['attcontrol','🛠️','Staff Attendance & Timing'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],
+    ['attcontrol','🛠️','Staff Attendance & Timing'],['attfix','🕘','Attendance Correction'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],
   ],
   User: [
     ['dashboard','📊','Dashboard'],['attendance','📷','Attendance'],['cylinder','🛢️','Cylinder Entry'],['complaints','📣','Admin ko Bolo'],
@@ -306,7 +306,7 @@ const SWR_ACTIONS = new Set(['getProducts','getDemands','getStaff','getVendors',
 const STALE_MS = 4000;             // older than this -> revalidate in background
 const LS_CACHE_KEY = 'pfp_cache_v4';
 // 🆕 Naya version deploy hote hi purana saara cache apne aap saaf
-const APP_VERSION = '2026-12-05.1';
+const APP_VERSION = '2026-12-05.2';
 (function autoClearOldCache() {
   try {
     if (localStorage.getItem('pfp_app_ver') !== APP_VERSION) {
@@ -666,6 +666,7 @@ function enterApp(preloadedBootstrap) {
   MSG_ALL = []; MSG_MINE = []; MSG_LAST_REPLY_COUNT = null; refreshMyMessages();
   CMP_ALL = []; CMP_LAST_COUNT = null; if (isComplaintAdmin()) refreshComplaints();
   EXP_ALL = []; EXP_SEEN = null; CMP_TAB = 'complaints'; EXP_PHOTOS = []; if (canExpense()) refreshExpenses();
+  AF_ALL = []; AF_SEEN = null; AF_FILTER = 'Pending'; if (canSeeAttFix()) refreshAttFix();
 }
 // One combined request right after login instead of 5-7 separate ones. It fills the
 // same cache api() already uses, and registers itself as "in flight" so the first page
@@ -770,7 +771,7 @@ function startAutoRefresh() {
   if (AUTO_REFRESH_TIMER) clearInterval(AUTO_REFRESH_TIMER);
   // Supervisor needs the new-demand alert quickly (20s); everyone else is fine at 30s -> less server load.
   const ms = canApproveStocked() ? 20000 : 30000;
-  AUTO_REFRESH_TIMER = setInterval(() => { if (!document.hidden) { pollTick(false); refreshMyMessages(); if (isComplaintAdmin() || STATE.page === 'complaints') refreshComplaints(); if (canExpense()) refreshExpenses(); } }, ms);
+  AUTO_REFRESH_TIMER = setInterval(() => { if (!document.hidden) { pollTick(false); refreshMyMessages(); if (isComplaintAdmin() || STATE.page === 'complaints') refreshComplaints(); if (canExpense()) refreshExpenses(); if (canSeeAttFix()) refreshAttFix(); } }, ms);
   if (_autoRefreshBound) return;                 // listeners were being added again on every login
   _autoRefreshBound = true;
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollTick(false); refreshMyMessages(); } });
@@ -840,6 +841,7 @@ function buildNav() {
   if (isMsgSender() && MSG_ALL.length) updateMsgBadge();
   if (LAST_IREQ_COUNT && STATE.page !== 'itemreq') setNavCountBadge('itemreq', LAST_IREQ_COUNT, 'var(--red)');
   if ((isComplaintAdmin() && CMP_ALL.length) || (canExpense() && EXP_ALL.length)) updateCmpNavBadge();
+  if (isAttFixApprover() && AF_ALL.length) updateAttFixBadge();
 }
 function toggleMobileNav(force) {
   const bg = document.getElementById('mobileNavBg');
@@ -870,7 +872,7 @@ async function goTo(page) {
   toggleMobileNav(false);
   buildNav();
   const isManager = ['Admin','SuperAdmin','Hero','Viewer'].includes(STATE.user.permission);
-  const titles = {itemreq:'Naye Item Requests',sales:'Petpooja Sales (Live)',dashboard:'Dashboard',attendance:'Attendance',stock:'Stock & Products',stockEntry:'Warehouse Stock Entry',demand:'Canteen Demand',demandEntry:'Raise Canteen Demand',po:'Purchase Orders',manualPurchaseEntry:'Manual Purchase Entry',staff:'Staff Admin',reports:'Staff Hours & Reports',cylinder: isManager ? 'Cylinder Report' : 'Cylinder Entry',attcontrol:'Staff Attendance & Timing',items: isViewer() ? 'Item Master' : 'Item Master (Hero)',dmreport:'Daily Market Kharcha',attreport:'Attendance Report',messages:'Messages',reportsCenter:'Reports Download',complaints:(STATE.user && ['Admin','Hero','Viewer'].includes(STATE.user.permission)) ? 'Complaints & Kharcha' : (STATE.user && STATE.user.permission === 'Supervisor' ? 'Admin ko Bolo / Kharcha' : 'Admin ko Bolo')};
+  const titles = {attfix:'Attendance Correction',itemreq:'Naye Item Requests',sales:'Petpooja Sales (Live)',dashboard:'Dashboard',attendance:'Attendance',stock:'Stock & Products',stockEntry:'Warehouse Stock Entry',demand:'Canteen Demand',demandEntry:'Raise Canteen Demand',po:'Purchase Orders',manualPurchaseEntry:'Manual Purchase Entry',staff:'Staff Admin',reports:'Staff Hours & Reports',cylinder: isManager ? 'Cylinder Report' : 'Cylinder Entry',attcontrol:'Staff Attendance & Timing',items: isViewer() ? 'Item Master' : 'Item Master (Hero)',dmreport:'Daily Market Kharcha',attreport:'Attendance Report',messages:'Messages',reportsCenter:'Reports Download',complaints:(STATE.user && ['Admin','Hero','Viewer'].includes(STATE.user.permission)) ? 'Complaints & Kharcha' : (STATE.user && STATE.user.permission === 'Supervisor' ? 'Admin ko Bolo / Kharcha' : 'Admin ko Bolo')};
   document.getElementById('pageTitle').textContent = (titles[page] || '') + (isViewer() ? '  · 👁️ View only' : '');
   const main = document.getElementById('mainContent');
   main.innerHTML = `<div class="flex justify-center py-20"><div class="spinner spinner-dark" style="width:26px;height:26px;"></div></div>`;
@@ -899,6 +901,7 @@ async function renderPage(page) {
   else if (page === 'attreport') await renderAttReport();
   else if (page === 'messages') await renderMessages();
   else if (page === 'complaints') await renderComplaints();
+  else if (page === 'attfix') await renderAttFix();
   else if (page === 'reportsCenter') await renderReportsCenter();
   else if (page === 'sales') await renderSales();
   else if (page === 'itemreq') await renderItemRequests();
@@ -1081,6 +1084,8 @@ async function renderOwnerToday(stats) {
     if (isComplaintAdmin() && !CMP_ALL.length) await refreshComplaints(true);
     if (canExpense() && !EXP_ALL.length) await refreshExpenses(true);
     const expT = expTodo();
+    if (canSeeAttFix() && !AF_ALL.length) await refreshAttFix(true);
+    const afPend = AF_ALL.filter(r => r.Status === 'Pending').length;
     const msgPend = (MSG_ALL || []).filter(m => m.Status !== 'Replied').length;
     const cmpOpen = (CMP_ALL || []).filter(c => c.Status !== 'Resolved').length;
     const card = (icon, label, val, sub, bad, onclick) => `<div class="card p-4 stat-click" role="button" onclick="${onclick}" style="${bad ? 'border:2px solid #F5A3A3;background:#FFF5F5;' : ''}">
@@ -1100,6 +1105,7 @@ async function renderOwnerToday(stats) {
         ${card('💰', 'Stock ki value', inr(value), stocked.length + ' items', false, "openReport('stock')")}
         ${card('💬', 'Message reply baaki', msgPend, 'aapke bheje messages', msgPend > 0, "goTo('messages')")}
         ${card('📣', 'Complaints open', cmpOpen, 'staff ki shikayat / request', cmpOpen > 0, "CMP_TAB='complaints';goTo('complaints')")}
+        ${cardTarget('attfix') ? card('🕘', 'Attendance correction', afPend, afPend ? 'Cashier ki request — approve karo' : 'koi pending nahi', afPend > 0, "goTo('attfix')") : ''}
         ${card('💸', 'Kharcha request', expT.length, expT.length ? inr(expSum(expT, 'Amount')) + ' approve / payment baaki' : 'sab clear', expT.length > 0, "openExpenses()")}
       </div>`;
   } catch (e) { el.innerHTML = ''; }
@@ -5962,6 +5968,185 @@ async function reopenExpenseReceipt(row, btn) {
     closeModal(); toast('Supervisor se receipt dobara maangi');
     EXP_BUSY = false; await refreshExpenses(true); renderExpenseList();
   } catch (err) { toast(err.message, 'error'); btnRestore(btn); }
+}
+
+/* ================================================================
+   🕘 ATTENDANCE CORRECTION — Cashier request bhejta hai (staff + date +
+   sahi IN/OUT time AM/PM mein + wajah), sirf Hero approve karta hai →
+   Attendance sheet mein IN/OUT time apne aap update.
+   ================================================================ */
+function isAttFixRequester() { return !!(STATE.user && STATE.user.permission === 'Cashier'); }
+function isAttFixApprover() { return !!(STATE.user && STATE.user.permission === 'Hero'); }
+function canSeeAttFix() { return !!(STATE.user && ['Cashier', 'Hero', 'Viewer'].includes(STATE.user.permission)); }
+let AF_ALL = [], AF_BUSY = false, AF_SEEN = null, AF_FILTER = 'Pending', AF_STAFF = [];
+function afFmt(hm) {   // "21:05" → "9:05 PM"
+  const m = String(hm || '').match(/(\d{1,2}):(\d{2})/); if (!m) return '—';
+  let h = +m[1]; const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return `${h}:${m[2]} ${ap}`;
+}
+function afTimeOf(iso) { const m = String(iso || '').match(/T(\d{2}:\d{2})/); return m ? m[1] : ''; }
+function afDate(d) { const x = new Date(String(d) + 'T00:00:00'); return isNaN(x.getTime()) ? String(d || '') : x.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); }
+async function refreshAttFix(force) {
+  if (!STATE.user || !canSeeAttFix() || AF_BUSY || !navigator.onLine) return;
+  AF_BUSY = true;
+  try {
+    AF_ALL = await rawCall('getAttFix', {}) || [];
+    const now = {}; AF_ALL.forEach(r => { now[r['Req ID']] = r.Status; });
+    if (AF_SEEN) AF_ALL.forEach(r => {
+      const old = AF_SEEN[r['Req ID']]; if (old === r.Status) return;
+      if (isAttFixApprover() && !old && r.Status === 'Pending') toast(`🕘 Attendance correction — ${r['Staff Name']} (${afDate(r.Date)}) · ${r['Requested By']}`);
+      if (isAttFixRequester() && r.Status === 'Approved') toast(`✅ ${r['Staff Name']} ki ${afDate(r.Date)} ki attendance theek ho gayi`);
+      if (isAttFixRequester() && r.Status === 'Rejected') toast(`❌ ${r['Staff Name']} ki correction reject — ${r['Hero Note'] || ''}`, 'error');
+    });
+    AF_SEEN = now;
+    updateAttFixBadge();
+    if (STATE.page === 'attfix' && !userBusy()) renderAttFixList();
+  } catch (e) {} finally { AF_BUSY = false; }
+}
+function updateAttFixBadge() {
+  if (!STATE.user) return;
+  const n = STATE.page === 'attfix' ? 0 : (isAttFixApprover() ? AF_ALL.filter(r => r.Status === 'Pending').length : 0);
+  setNavCountBadge('attfix', n, 'var(--red)');
+}
+async function renderAttFix() {
+  const main = document.getElementById('mainContent');
+  if (isAttFixRequester()) {
+    const [staffAll] = await Promise.all([api('getStaff', {}), refreshAttFix(true)]);
+    if (STATE.page !== 'attfix') return;
+    AF_STAFF = (staffAll || []).filter(s => s['User'] && !['Admin', 'SuperAdmin', 'Hero', 'Viewer'].includes(String(s['Permission'] || '').trim()));
+    const hrs = Array.from({ length: 12 }, (_, i) => i + 1), mins = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+    const picker = (k) => `<div class="flex gap-2 items-center">
+        <select id="af${k}H" class="input" style="padding:9px 8px;">${hrs.map(h => `<option value="${h}">${h}</option>`).join('')}</select><b>:</b>
+        <select id="af${k}M" class="input" style="padding:9px 8px;">${mins.map(m => `<option value="${m}">${m}</option>`).join('')}</select>
+        <select id="af${k}AP" class="input" style="padding:9px 8px;"><option>AM</option><option>PM</option></select></div>`;
+    main.innerHTML = `
+    <div class="grid md:grid-cols-2 gap-5 items-start">
+      <div class="card p-5">
+        <h3 style="font-size:15px;font-weight:700;margin:0 0 4px;">🕘 Attendance correction request</h3>
+        <p style="color:var(--ink-soft);font-size:12.5px;margin:0 0 12px;">Kisi staff ka IN / OUT galat laga ya laga hi nahi — sahi time daalo. <b>Hero approve</b> karega tab attendance badlegi.</p>
+        <div class="grid grid-cols-2 gap-3 mb-3">
+          <div><label class="label">Staff</label><select id="afStaff" class="input" onchange="afLoadDay()"><option value="">— chuno —</option>${AF_STAFF.map(s => `<option value="${escHtml(s['User'])}">${escHtml(s['Name'])}${s['Designation'] ? ' (' + escHtml(s['Designation']) + ')' : ''}</option>`).join('')}</select></div>
+          <div><label class="label">Date</label><input id="afDate" type="date" class="input" value="${todayISO()}" max="${todayISO()}" onchange="afLoadDay()"></div>
+        </div>
+        <div id="afCurrent" class="mb-3"></div>
+        <label class="flex items-center gap-2 mb-2" style="font-weight:600;font-size:14px;"><input type="checkbox" id="afInOn" onchange="afToggle()"> IN time theek karna hai</label>
+        <div id="afInBox" class="mb-3" style="display:none;">${picker('In')}</div>
+        <label class="flex items-center gap-2 mb-2" style="font-weight:600;font-size:14px;"><input type="checkbox" id="afOutOn" onchange="afToggle()"> OUT time theek karna hai</label>
+        <div id="afOutBox" class="mb-1" style="display:none;">${picker('Out')}</div>
+        <p style="font-size:11.5px;color:var(--ink-soft);margin:0 0 12px;">Raat 12 baje ke baad ka OUT (jaise 1:30 AM) bhi <b>usi shift wali date</b> mein daalo.</p>
+        <label class="label">Wajah</label>
+        <textarea id="afReason" class="input mb-3" rows="3" maxlength="500" placeholder="Jaise: phone band tha, OUT punch nahi laga — 11:15 PM par gaya tha"></textarea>
+        <button class="btn btn-primary w-full" onclick="submitAttFix(this)">📤 Hero ko bhejo</button>
+      </div>
+      <div class="card p-5"><h3 style="font-size:15px;font-weight:700;margin:0 0 10px;">Meri bheji requests</h3><div id="afList"></div></div>
+    </div>`;
+    afLoadDay();
+  } else {
+    await refreshAttFix(true);
+    if (STATE.page !== 'attfix') return;
+    main.innerHTML = `<div class="card p-4 mb-4"><div id="afFilterBar" class="flex flex-wrap gap-2"></div>
+      <p style="font-size:12px;color:var(--ink-soft);margin:8px 0 0;">Cashier ki bheji attendance corrections. <b>✅ Approve</b> karte hi staff ka IN/OUT time Attendance mein badal jayega (Late / On Time bhi dobara nikalega).</p></div>
+      <div id="afList"></div>`;
+  }
+  renderAttFixList();
+}
+function afSetPicker(k, hm) {
+  const m = String(hm || '').match(/(\d{2}):(\d{2})/); if (!m) return;
+  let h = +m[1]; const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  document.getElementById('af' + k + 'H').value = String(h); document.getElementById('af' + k + 'M').value = m[2]; document.getElementById('af' + k + 'AP').value = ap;
+}
+function afGetPicker(k) {
+  let h = +document.getElementById('af' + k + 'H').value; const mi = document.getElementById('af' + k + 'M').value, ap = document.getElementById('af' + k + 'AP').value;
+  if (ap === 'PM' && h !== 12) h += 12; if (ap === 'AM' && h === 12) h = 0;
+  return String(h).padStart(2, '0') + ':' + mi;
+}
+function afToggle() {
+  document.getElementById('afInBox').style.display = document.getElementById('afInOn').checked ? '' : 'none';
+  document.getElementById('afOutBox').style.display = document.getElementById('afOutOn').checked ? '' : 'none';
+}
+let AF_DAY = null;
+async function afLoadDay() {
+  const box = document.getElementById('afCurrent'); if (!box) return;
+  const uid = document.getElementById('afStaff').value, dateISO = document.getElementById('afDate').value;
+  AF_DAY = null;
+  if (!uid || !dateISO) { box.innerHTML = '<div style="font-size:12.5px;color:var(--ink-soft);">Staff aur date chuno — abhi laga hua time yahan dikhega.</div>'; return; }
+  box.innerHTML = '<div class="flex justify-center py-3"><div class="spinner spinner-dark" style="width:18px;height:18px;"></div></div>';
+  let hist = [];
+  try { hist = await api('getAttendance', { userId: uid }, { skipCache: true }); } catch (e) { box.innerHTML = `<div style="color:var(--red);font-size:12.5px;">${escHtml(e.message)}</div>`; return; }
+  if (document.getElementById('afStaff').value !== uid || document.getElementById('afDate').value !== dateISO) return;
+  const row = (hist || []).find(r => String(r['Date'] || '').slice(0, 10) === dateISO);
+  AF_DAY = { inT: row ? afTimeOf(row['IN Time']) : '', outT: row ? afTimeOf(row['OUT Time']) : '' };
+  const shift = (AF_STAFF.find(s => s['User'] === uid) || {})['Shift Timing'] || '';
+  box.innerHTML = `<div style="background:#FFF7ED;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13.5px;">
+    <b>Abhi laga hua:</b> IN <b>${AF_DAY.inT ? afFmt(AF_DAY.inT) : '❌ nahi'}</b> · OUT <b>${AF_DAY.outT ? afFmt(AF_DAY.outT) : '❌ nahi'}</b>${shift ? `<div style="font-size:12px;color:var(--ink-soft);margin-top:2px;">Shift: ${escHtml(shift)}</div>` : ''}
+    ${row ? `<div class="flex gap-2 mt-2">${photoThumb(row['IN Photo URL'])}${photoThumb(row['OUT Photo URL'])}</div>` : ''}</div>`;
+  // jo galat/khaali hai uska picker pehle se khol do, aur abhi wala time bhar do
+  document.getElementById('afInOn').checked = !AF_DAY.inT; document.getElementById('afOutOn').checked = !!AF_DAY.inT && !AF_DAY.outT;
+  if (AF_DAY.inT) afSetPicker('In', AF_DAY.inT); if (AF_DAY.outT) afSetPicker('Out', AF_DAY.outT);
+  afToggle();
+}
+async function submitAttFix(btn) {
+  const staffId = document.getElementById('afStaff').value, dateISO = document.getElementById('afDate').value;
+  const inOn = document.getElementById('afInOn').checked, outOn = document.getElementById('afOutOn').checked;
+  const reason = document.getElementById('afReason').value.trim();
+  if (!staffId) { toast('Staff chuno', 'error'); return; }
+  if (!dateISO) { toast('Date chuno', 'error'); return; }
+  if (dateISO > todayISO()) { toast('Aage ki date nahi chun sakte', 'error'); return; }
+  if (!inOn && !outOn) { toast('IN ya OUT — kya theek karna hai, tick karo', 'error'); return; }
+  if (!reason) { toast('Wajah likho', 'error'); document.getElementById('afReason').focus(); return; }
+  const inTime = inOn ? afGetPicker('In') : '', outTime = outOn ? afGetPicker('Out') : '';
+  if (AF_DAY && !inTime && !AF_DAY.inT) { toast('Is din ka IN hi nahi laga — IN time bhi daalo', 'error'); return; }
+  const name = (AF_STAFF.find(s => s['User'] === staffId) || {})['Name'] || '';
+  btnSaving(btn, 'Bhej rahe…');
+  try {
+    await api('addAttFix', { staffId, dateISO, inTime, outTime, reason });
+    toast(`${name} ki request Hero ko bhej di ✔`);
+    document.getElementById('afReason').value = '';
+    btnRestore(btn, '📤 Hero ko bhejo');
+    AF_BUSY = false; await refreshAttFix(true); renderAttFixList();
+  } catch (e) { toast(e.message, 'error'); btnRestore(btn); }
+}
+function renderAttFixList() {
+  const el = document.getElementById('afList'); if (!el) return;
+  const all = !isAttFixRequester();
+  let list = AF_ALL.slice();
+  if (all) {
+    const cnt = { Pending: 0, Approved: 0, Rejected: 0, all: list.length }; list.forEach(r => { if (cnt[r.Status] !== undefined) cnt[r.Status]++; });
+    const fb = (k, t) => `<button class="btn ${AF_FILTER === k ? 'btn-primary' : 'btn-outline'}" style="padding:7px 12px;font-size:13px;" onclick="AF_FILTER='${k}';renderAttFixList()">${t} (${cnt[k]})</button>`;
+    const bar = document.getElementById('afFilterBar'); if (bar) bar.innerHTML = fb('Pending', '⏳ Pending') + fb('Approved', '✅ Approved') + fb('Rejected', '❌ Rejected') + fb('all', 'Sab');
+    if (AF_FILTER !== 'all') list = list.filter(r => r.Status === AF_FILTER);
+  }
+  const chg = (lbl, oldIso, nw) => {
+    if (!nw) return `<div style="font-size:13px;color:var(--ink-soft);">${lbl}: ${afFmt(afTimeOf(oldIso))} <i>(nahi badla)</i></div>`;
+    return `<div style="font-size:14px;">${lbl}: <span style="text-decoration:line-through;color:var(--red);">${oldIso ? afFmt(afTimeOf(oldIso)) : 'nahi laga'}</span> → <b style="color:#166534;">${afFmt(nw)}</b></div>`;
+  };
+  el.innerHTML = list.length ? list.map(r => {
+    const st = r.Status, col = st === 'Approved' ? 'var(--green)' : st === 'Rejected' ? 'var(--red)' : 'var(--yellow)';
+    const pill = st === 'Approved' ? '<span class="pill pill-ok">✅ Approved — time update</span>' : st === 'Rejected' ? '<span class="pill pill-bad">❌ Rejected</span>' : '<span class="pill pill-warn">⏳ Hero ke paas</span>';
+    return `<div class="card p-4 mb-3" style="border-left:5px solid ${col};">
+      <div class="flex items-start justify-between gap-2" style="flex-wrap:wrap;"><div><b style="font-size:15px;">${escHtml(r['Staff Name'] || '')}</b> <span class="pill pill-mute" style="font-size:11px;">📅 ${escHtml(afDate(r.Date))}</span></div>${pill}</div>
+      <div style="font-size:12px;color:var(--ink-soft);margin:4px 0 8px;">${all ? 'Cashier: <b>' + escHtml(r['Requested By'] || '') + '</b> · ' : ''}🕒 ${cmpTime(r.Timestamp)} · ${cmpAgo(r.Timestamp)}</div>
+      ${chg('IN', r['Old IN'], r['New IN'])}${chg('OUT', r['Old OUT'], r['New OUT'])}
+      <div style="font-size:13px;white-space:pre-wrap;margin-top:6px;background:#FFF7ED;border-radius:10px;padding:7px 10px;"><b>Wajah:</b> ${escHtml(r.Reason || '')}</div>
+      ${all && (r['Old IN Photo'] || r['Old OUT Photo']) ? `<div class="flex gap-2 mt-2">${photoThumb(r['Old IN Photo'])}${photoThumb(r['Old OUT Photo'])}</div>` : ''}
+      ${st !== 'Pending' ? `<div style="font-size:12px;margin-top:8px;color:${col};font-weight:600;">${st === 'Approved' ? '✔' : '✘'} ${escHtml(r['Decided By'] || '')} · ${cmpTime(r['Decided At'])}${r['Hero Note'] ? ' — ' + escHtml(r['Hero Note']) : ''}</div>` : ''}
+      ${isAttFixApprover() && st === 'Pending' ? `<div class="flex gap-2 mt-3" style="flex-wrap:wrap;">
+        <input id="afNote${r._row}" class="input" maxlength="300" placeholder="Note (reject par zaroori)" style="flex:1;min-width:170px;padding:9px 12px;">
+        <button class="btn" style="padding:9px 16px;background:var(--green);color:#fff;font-weight:700;" onclick="decideAttFix(${r._row},'Approved',this)">✅ Approve</button>
+        <button class="btn btn-outline" style="padding:9px 16px;color:var(--red);border-color:#F5A3A3;" onclick="decideAttFix(${r._row},'Rejected',this)">❌ Reject</button></div>` : ''}
+    </div>`;
+  }).join('') : `<p style="color:var(--ink-soft);font-size:13.5px;">${all ? 'Is filter mein koi request nahi. 👍' : 'Abhi tak koi request nahi bheji.'}</p>`;
+}
+async function decideAttFix(row, decision, btn) {
+  const r = AF_ALL.find(x => Number(x._row) === Number(row)); if (!r) return;
+  const noteEl = document.getElementById('afNote' + row); const note = noteEl ? noteEl.value.trim() : '';
+  if (decision === 'Rejected' && !note) { toast('Reject ki wajah likho', 'error'); if (noteEl) noteEl.focus(); return; }
+  const lbl = btn.textContent; btnSaving(btn, '…');
+  try {
+    await api('decideAttFix', { row, reqId: r['Req ID'], decision, note });
+    invalidateApiCache('getAttendance');
+    toast(decision === 'Approved' ? `${r['Staff Name']} ka time update ho gaya ✔` : 'Reject kar diya');
+    AF_BUSY = false; await refreshAttFix(true); renderAttFixList();
+  } catch (e) { toast(e.message, 'error'); btnRestore(btn, lbl); }
 }
 
 /* ================================================================
