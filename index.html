@@ -251,13 +251,13 @@ const NAV = {
   // in the nav so Admin can see everything, but their action buttons are
   // hidden (guarded by permission === 'Supervisor' at each page).
   Admin: [
-    ['dashboard','📊','Dashboard'],['sales','💰','Petpooja Sales'],['messages','💬','Messages'],['complaints','📣','Staff Complaints'],['reportsCenter','📑','Reports Download'],['reports','📈','Staff Hours & Reports'],['attreport','📥','Attendance Report'],
+    ['dashboard','📊','Dashboard'],['sales','💰','Petpooja Sales'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],['reportsCenter','📑','Reports Download'],['reports','📈','Staff Hours & Reports'],['attreport','📥','Attendance Report'],
     ['stock','📦','Stock & Products'],['demand','📝','Canteen Demand'],['itemreq','🆕','Naye Item Requests'],
     ['po','🧾','Purchase Orders'],['cylinder','🛢️','Cylinder Report'],['dmreport','🛒','Daily Market Kharcha'],
   ],
   Supervisor: [
     ['dashboard','📊','Dashboard'],['attendance','📷','Attendance'],['stock','📦','Stock & Products'],
-    ['demand','📝','Canteen Demand'],['po','🧾','Purchase Orders'],['cylinder','🛢️','Cylinder Entry'],['complaints','📣','Admin ko Bolo'],
+    ['demand','📝','Canteen Demand'],['po','🧾','Purchase Orders'],['cylinder','🛢️','Cylinder Entry'],['complaints','📣','Admin ko Bolo / Kharcha'],
   ],
   // Cashier raises Canteen Demand, marks their own attendance, and can log
   // Cylinder Entry too — no Stock or PO access. Demand-raising moved here
@@ -271,14 +271,14 @@ const NAV = {
     ['dashboard','📊','Dashboard'],['sales','💰','Petpooja Sales'],['reportsCenter','📑','Reports Download'],['items','🗂️','Item Master (Hero)'],['itemreq','🆕','Naye Item Requests'],['stock','📦','Stock & Products'],
     ['demand','📝','Canteen Demand'],['dmreport','🛒','Daily Market Kharcha'],['po','🧾','Purchase Orders'],
     ['cylinder','🛢️','Cylinder Report'],['reports','📈','Staff Hours & Reports'],['staff','👥','Staff Admin'],
-    ['attcontrol','🛠️','Staff Attendance & Timing'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Staff Complaints'],
+    ['attcontrol','🛠️','Staff Attendance & Timing'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],
   ],
   // 👁️ Viewer = Hero jaisa sab DEKH sakta hai (Staff Admin ke bina) — edit / save / delete kuch nahi
   Viewer: [
     ['dashboard','📊','Dashboard'],['sales','💰','Petpooja Sales'],['reportsCenter','📑','Reports Download'],['items','🗂️','Item Master'],['itemreq','🆕','Naye Item Requests'],['stock','📦','Stock & Products'],
     ['demand','📝','Canteen Demand'],['dmreport','🛒','Daily Market Kharcha'],['po','🧾','Purchase Orders'],
     ['cylinder','🛢️','Cylinder Report'],['reports','📈','Staff Hours & Reports'],
-    ['attcontrol','🛠️','Staff Attendance & Timing'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Staff Complaints'],
+    ['attcontrol','🛠️','Staff Attendance & Timing'],['attreport','📥','Attendance Report'],['messages','💬','Messages'],['complaints','📣','Complaints & Kharcha'],
   ],
   User: [
     ['dashboard','📊','Dashboard'],['attendance','📷','Attendance'],['cylinder','🛢️','Cylinder Entry'],['complaints','📣','Admin ko Bolo'],
@@ -287,7 +287,7 @@ const NAV = {
 function isHero() { return !!(STATE.user && STATE.user.permission === 'Hero'); }
 function isViewer() { return !!(STATE.user && STATE.user.permission === 'Viewer'); }
 function canApproveStocked() { return !!(STATE.user && (STATE.user.permission === 'Supervisor' || STATE.user.permission === 'Hero')); }
-function canApproveDaily() { return !!(STATE.user && (STATE.user.permission === 'Cashier' || STATE.user.permission === 'Hero')); }
+function canApproveDaily() { return !!(STATE.user && (STATE.user.permission === 'Cashier' || STATE.user.permission === 'Supervisor' || STATE.user.permission === 'Hero')); }
 function canManageStock() { return canApproveStocked(); }
 
 /* ================================================================
@@ -306,7 +306,7 @@ const SWR_ACTIONS = new Set(['getProducts','getDemands','getStaff','getVendors',
 const STALE_MS = 4000;             // older than this -> revalidate in background
 const LS_CACHE_KEY = 'pfp_cache_v4';
 // 🆕 Naya version deploy hote hi purana saara cache apne aap saaf
-const APP_VERSION = '2026-11-26.1';
+const APP_VERSION = '2026-12-05.1';
 (function autoClearOldCache() {
   try {
     if (localStorage.getItem('pfp_app_ver') !== APP_VERSION) {
@@ -665,6 +665,7 @@ function enterApp(preloadedBootstrap) {
   startAutoRefresh();
   MSG_ALL = []; MSG_MINE = []; MSG_LAST_REPLY_COUNT = null; refreshMyMessages();
   CMP_ALL = []; CMP_LAST_COUNT = null; if (isComplaintAdmin()) refreshComplaints();
+  EXP_ALL = []; EXP_SEEN = null; CMP_TAB = 'complaints'; EXP_PHOTOS = []; if (canExpense()) refreshExpenses();
 }
 // One combined request right after login instead of 5-7 separate ones. It fills the
 // same cache api() already uses, and registers itself as "in flight" so the first page
@@ -769,7 +770,7 @@ function startAutoRefresh() {
   if (AUTO_REFRESH_TIMER) clearInterval(AUTO_REFRESH_TIMER);
   // Supervisor needs the new-demand alert quickly (20s); everyone else is fine at 30s -> less server load.
   const ms = canApproveStocked() ? 20000 : 30000;
-  AUTO_REFRESH_TIMER = setInterval(() => { if (!document.hidden) { pollTick(false); refreshMyMessages(); if (isComplaintAdmin() || STATE.page === 'complaints') refreshComplaints(); } }, ms);
+  AUTO_REFRESH_TIMER = setInterval(() => { if (!document.hidden) { pollTick(false); refreshMyMessages(); if (isComplaintAdmin() || STATE.page === 'complaints') refreshComplaints(); if (canExpense()) refreshExpenses(); } }, ms);
   if (_autoRefreshBound) return;                 // listeners were being added again on every login
   _autoRefreshBound = true;
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollTick(false); refreshMyMessages(); } });
@@ -838,7 +839,7 @@ function buildNav() {
   if (canApproveStocked() && LAST_PENDING_DEMAND_COUNT) setDemandNavBadge(LAST_PENDING_DEMAND_COUNT);
   if (isMsgSender() && MSG_ALL.length) updateMsgBadge();
   if (LAST_IREQ_COUNT && STATE.page !== 'itemreq') setNavCountBadge('itemreq', LAST_IREQ_COUNT, 'var(--red)');
-  if (isComplaintAdmin() && CMP_ALL.length && STATE.page !== 'complaints') setNavCountBadge('complaints', CMP_ALL.filter(c => c.Status !== 'Resolved').length, 'var(--red)');
+  if ((isComplaintAdmin() && CMP_ALL.length) || (canExpense() && EXP_ALL.length)) updateCmpNavBadge();
 }
 function toggleMobileNav(force) {
   const bg = document.getElementById('mobileNavBg');
@@ -869,7 +870,7 @@ async function goTo(page) {
   toggleMobileNav(false);
   buildNav();
   const isManager = ['Admin','SuperAdmin','Hero','Viewer'].includes(STATE.user.permission);
-  const titles = {itemreq:'Naye Item Requests',sales:'Petpooja Sales (Live)',dashboard:'Dashboard',attendance:'Attendance',stock:'Stock & Products',stockEntry:'Warehouse Stock Entry',demand:'Canteen Demand',demandEntry:'Raise Canteen Demand',po:'Purchase Orders',manualPurchaseEntry:'Manual Purchase Entry',staff:'Staff Admin',reports:'Staff Hours & Reports',cylinder: isManager ? 'Cylinder Report' : 'Cylinder Entry',attcontrol:'Staff Attendance & Timing',items: isViewer() ? 'Item Master' : 'Item Master (Hero)',dmreport:'Daily Market Kharcha',attreport:'Attendance Report',messages:'Messages',reportsCenter:'Reports Download',complaints:(STATE.user && ['Admin','Hero','Viewer'].includes(STATE.user.permission)) ? 'Staff Complaints' : 'Admin ko Bolo'};
+  const titles = {itemreq:'Naye Item Requests',sales:'Petpooja Sales (Live)',dashboard:'Dashboard',attendance:'Attendance',stock:'Stock & Products',stockEntry:'Warehouse Stock Entry',demand:'Canteen Demand',demandEntry:'Raise Canteen Demand',po:'Purchase Orders',manualPurchaseEntry:'Manual Purchase Entry',staff:'Staff Admin',reports:'Staff Hours & Reports',cylinder: isManager ? 'Cylinder Report' : 'Cylinder Entry',attcontrol:'Staff Attendance & Timing',items: isViewer() ? 'Item Master' : 'Item Master (Hero)',dmreport:'Daily Market Kharcha',attreport:'Attendance Report',messages:'Messages',reportsCenter:'Reports Download',complaints:(STATE.user && ['Admin','Hero','Viewer'].includes(STATE.user.permission)) ? 'Complaints & Kharcha' : (STATE.user && STATE.user.permission === 'Supervisor' ? 'Admin ko Bolo / Kharcha' : 'Admin ko Bolo')};
   document.getElementById('pageTitle').textContent = (titles[page] || '') + (isViewer() ? '  · 👁️ View only' : '');
   const main = document.getElementById('mainContent');
   main.innerHTML = `<div class="flex justify-center py-20"><div class="spinner spinner-dark" style="width:26px;height:26px;"></div></div>`;
@@ -1078,6 +1079,8 @@ async function renderOwnerToday(stats) {
     const names = []; demands.forEach(d => { if (d['Status'] === 'Approved' && Number(d['Rate']) > 0 && !names.some(n => sameItem(n, d['Item Name']))) names.push(d['Item Name']); });
     let up = 0; names.forEach(n => itemRateTrail(n, demands).forEach(x => { if (x.t >= wk && x.prev && x.rate > x.prev) up++; }));
     if (isComplaintAdmin() && !CMP_ALL.length) await refreshComplaints(true);
+    if (canExpense() && !EXP_ALL.length) await refreshExpenses(true);
+    const expT = expTodo();
     const msgPend = (MSG_ALL || []).filter(m => m.Status !== 'Replied').length;
     const cmpOpen = (CMP_ALL || []).filter(c => c.Status !== 'Resolved').length;
     const card = (icon, label, val, sub, bad, onclick) => `<div class="card p-4 stat-click" role="button" onclick="${onclick}" style="${bad ? 'border:2px solid #F5A3A3;background:#FFF5F5;' : ''}">
@@ -1096,11 +1099,28 @@ async function renderOwnerToday(stats) {
         ${card('📈', 'Rate badhe (7 din)', up, 'daily market mein', up > 0, "openReport('dailymarket')")}
         ${card('💰', 'Stock ki value', inr(value), stocked.length + ' items', false, "openReport('stock')")}
         ${card('💬', 'Message reply baaki', msgPend, 'aapke bheje messages', msgPend > 0, "goTo('messages')")}
-        ${card('📣', 'Complaints open', cmpOpen, 'staff ki shikayat / request', cmpOpen > 0, "goTo('complaints')")}
+        ${card('📣', 'Complaints open', cmpOpen, 'staff ki shikayat / request', cmpOpen > 0, "CMP_TAB='complaints';goTo('complaints')")}
+        ${card('💸', 'Kharcha request', expT.length, expT.length ? inr(expSum(expT, 'Amount')) + ' approve / payment baaki' : 'sab clear', expT.length > 0, "openExpenses()")}
       </div>`;
   } catch (e) { el.innerHTML = ''; }
 }
 
+// 🆕 Attendance: koi bhi staff (Supervisor / Cashier / User …) pichhle mahino ki apni attendance dekh sake
+let MY_ATT_MONTH = null, MY_ATT_USER = '';
+let ATT_PAGE_SESSIONS = [], ATT_PAGE_MONTH = '';
+function monthKeyOf(d) { d = d instanceof Date ? d : new Date(d); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+function monthLabelOf(key) { const [y, m] = key.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }); }
+function attMonthKeys(sessions, extraKey) {
+  const set = new Set([monthKeyOf(new Date())]);
+  (sessions || []).forEach(s => { if (s.dateObj && !isNaN(s.dateObj.getTime())) set.add(monthKeyOf(s.dateObj)); });
+  if (extraKey) set.add(extraKey);
+  return [...set].sort().reverse();
+}
+function setMyAttMonth(v) { MY_ATT_MONTH = v || null; renderMyDashboard(); }
+function setAttPageMonth(v) {
+  ATT_PAGE_MONTH = v || '';
+  renderAttHistory(ATT_PAGE_MONTH ? ATT_PAGE_SESSIONS.filter(s => monthKeyOf(s.dateObj) === ATT_PAGE_MONTH) : ATT_PAGE_SESSIONS.slice(0, 15));
+}
 async function renderMyDashboard() {
   // Supervisor's Canteen Demand page only shows Pending requests (approved
   // ones drop off that list the moment they're approved) — this panel is
@@ -1111,7 +1131,7 @@ async function renderMyDashboard() {
     api('getAttendance', { userId: STATE.user.userId }),
     seesDemands ? api('getDemands', {}) : Promise.resolve([]),
   ]);
-  const pendingDemandCount = (demandsForApproved || []).filter(d => (d['Status'] || 'Pending') === 'Pending' && !(isSupervisor && isDailyDemand(d))).length;
+  const pendingDemandCount = (demandsForApproved || []).filter(d => (d['Status'] || 'Pending') === 'Pending').length;
   const myRecentDemandCount = (demandsForApproved || []).filter(d => d['Raised By'] === STATE.user.name && demandInRange(d, false)).length;
   if (STATE.page !== 'dashboard') return;
   const main = document.getElementById('mainContent');
@@ -1127,9 +1147,20 @@ async function renderMyDashboard() {
   const todayStatus = !todaySession ? 'Not marked yet' : !todaySession.outTime ? `Clocked in ${formatTimeWithDate(todaySession.inTime)}` : `${todaySession.hours}h completed`;
   // The table itself shows the WHOLE month, day by day — any day with zero
   // activity is filled in as Leave (never for today or future days).
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const displaySessions = fillLeaveDays(thisMonthSessions, monthStart, now, STATE.user);
-  const approvedGroups = isSupervisor ? groupByDate(demandsForApproved.filter(d => d['Status'] === 'Approved' && !isDailyDemand(d)), 'Timestamp') : [];
+  // Table: jo mahina dropdown se chuna ho (default = current month). Upar ke cards current month ke hi rehte hain.
+  if (MY_ATT_USER !== STATE.user.userId) { MY_ATT_USER = STATE.user.userId; MY_ATT_MONTH = null; }
+  const curKey = monthKeyOf(now), selKey = MY_ATT_MONTH || curKey, isCurSel = selKey === curKey;
+  const [selY, selM] = selKey.split('-').map(Number);
+  const selSessions = sessions.filter(s => monthKeyOf(s.dateObj) === selKey);
+  const monthStart = new Date(selY, selM - 1, 1);
+  const monthEnd = isCurSel ? now : new Date(selY, selM, 0);
+  const displaySessions = fillLeaveDays(selSessions, monthStart, monthEnd, STATE.user);
+  const selPresent = selSessions.filter(s => s.inTime).length;
+  const selHours = Math.round(selSessions.reduce((sum, s) => sum + (s.hours || 0), 0) * 10) / 10;
+  const selLate = selSessions.filter(s => s.inStatus === 'Late').length;
+  const selLeave = displaySessions.filter(s => s.synthetic || s.dayStatus === 'Leave').length;
+  const monthSelectHtml = `<select class="input" style="width:auto;padding:7px 10px;font-size:13px;font-weight:600;" onchange="setMyAttMonth(this.value)">${attMonthKeys(sessions, selKey).map(k => `<option value="${k}" ${k === selKey ? 'selected' : ''}>${monthLabelOf(k)}${k === curKey ? ' (is mahine)' : ''}</option>`).join('')}</select>`;
+  const approvedGroups = isSupervisor ? groupByDate(demandsForApproved.filter(d => d['Status'] === 'Approved'), 'Timestamp') : [];
 
   main.innerHTML = `
   ${greetingStripHtml()}
@@ -1143,8 +1174,12 @@ async function renderMyDashboard() {
     ${STATE.user.permission === 'User' ? statCard('Cylinder Entry', '🛢️', 'naya cylinder log karo', '➕', 'cylinder') : ''}
   </div>
   <div class="card p-5">
-    <h3 style="font-size:15px;font-weight:700;margin:0 0 4px;">Your Attendance History</h3>
-    <p style="color:var(--ink-soft);font-size:12.5px;margin:0 0 12px;">This month, day by day — hours are your actual IN → OUT time; any day with no punch at all shows as Leave.</p>
+    <div class="flex items-center justify-between flex-wrap gap-2 mb-1">
+      <h3 style="font-size:15px;font-weight:700;margin:0;">Your Attendance History</h3>
+      <div class="flex items-center gap-2"><span style="font-size:12px;color:var(--ink-soft);font-weight:600;">📅 Mahina:</span>${monthSelectHtml}</div>
+    </div>
+    <p style="color:var(--ink-soft);font-size:12.5px;margin:0 0 6px;">${monthLabelOf(selKey)}, day by day — hours are your actual IN → OUT time; any day with no punch at all shows as Leave.</p>
+    <p style="font-size:12.5px;margin:0 0 12px;font-weight:600;">Present <span style="color:var(--green);">${selPresent} din</span> · <span style="color:var(--orange-dark);">${selHours}h</span> · Late ${selLate} · Leave ${selLeave}</p>
     <div id="myAttTable" class="overflow-x-auto">${displaySessions.length ? `<table><thead><tr><th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th><th>IN Photo</th><th>OUT Photo</th><th>Location</th></tr></thead>
     <tbody>${displaySessions.map(s => {
       if (s.synthetic) {
@@ -1158,7 +1193,7 @@ async function renderMyDashboard() {
       <td><span class="pill ${pill}">${s.inStatus||'—'}</span>${dayStatusBadge(s.dayStatus)}</td>
       <td>${photoThumb(s.inPhoto)}</td>
       <td>${photoThumb(s.outPhoto)}</td><td>${mapLinks(s)}</td></tr>`; }).join('')}</tbody></table>`
-      : `<p style="color:var(--ink-soft);font-size:13.5px;">No attendance marked yet.</p>`}</div>
+      : `<p style="color:var(--ink-soft);font-size:13.5px;">${isCurSel ? 'No attendance marked yet.' : 'Is mahine ki koi attendance nahi mili.'}</p>`}</div>
   </div>
   ${isSupervisor ? `
   <div class="card p-5 mt-5">
@@ -1170,7 +1205,7 @@ async function renderMyDashboard() {
         <div class="overflow-x-auto"><table><thead><tr><th>Item</th><th>Requested</th><th>Approved</th><th>Raised By</th><th>Feedback</th><th>Time</th></tr></thead>
         <tbody>${g.items.map(d => `<tr>
           <td style="font-weight:600;">${d['Item Name']}</td><td>${d['Qty Requested']} ${d['Unit']}</td>
-          <td><b style="color:var(--green);">${d['Approved Qty']}</b> ${d['Unit']}${rateLine(d)}</td>
+          <td><b style="color:var(--green);">${d['Approved Qty']}</b> ${d['Unit']}${rateLine(d)}${marketLine(d)}</td>
           <td>${d['Raised By']}</td><td>${feedbackCellHtml(d)}</td><td>${new Date(d['Timestamp']).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</td>
         </tr>`).join('')}</tbody></table></div>
       </div>
@@ -1381,10 +1416,17 @@ async function renderAttendance() {
       `}
     </div>
     <div class="card p-5">
-      <h3 style="font-size:15px;font-weight:700;margin:0 0 10px;">Recent Days</h3>
+      <div class="flex items-center justify-between flex-wrap gap-2 mb-2">
+        <h3 style="font-size:15px;font-weight:700;margin:0;">Attendance History</h3>
+        <select class="input" style="width:auto;padding:7px 10px;font-size:13px;font-weight:600;" onchange="setAttPageMonth(this.value)">
+          <option value="">Recent (last 15 din)</option>
+          ${attMonthKeys(sessions).map(k => `<option value="${k}">${monthLabelOf(k)}</option>`).join('')}
+        </select>
+      </div>
       <div id="attHistory" class="text-sm" style="color:var(--ink-soft);"></div>
     </div>
   </div>`;
+  ATT_PAGE_SESSIONS = sessions; ATT_PAGE_MONTH = '';
   renderAttHistory(sessions.slice(0,15));
 }
 let CAM_FACING = 'user';
@@ -1925,6 +1967,63 @@ function applyServerProduct(prod) {
   if (API_MEM[k] && API_MEM[k].data !== STATE.products) replace(API_MEM[k].data);
   persistCacheSoon();
 }
+// 🆕 ---- BAHAR SE (Market / Loose) — Stocked item godown mein kam ho to jitna bahar se laaya uski qty + rate ----
+function marketLine(d) {
+  const q = Number(d && d['Market Qty']) || 0;
+  if (!(q > 0)) return '';
+  const r = d['Market Rate'] !== '' && d['Market Rate'] !== undefined ? ` @ ₹${d['Market Rate']}` : '';
+  const a = d['Market Amount'] !== '' && d['Market Amount'] !== undefined && d['Market Amount'] !== null ? ` = ₹${d['Market Amount']}` : '';
+  return `<div style="font-size:10.5px;color:#92400E;font-weight:700;margin-top:2px;">🛍️ Bahar se ${q} ${escHtml(d['Unit'] || '')}${r}${a}</div>`;
+}
+function marketBoxHtml(d) {
+  const r = d._row, inp = 'padding:5px 7px;font-size:12px;border:2px solid var(--yellow);';
+  return `<div id="dmMkBox${r}" style="margin-top:6px;background:#FFFBEB;border:1.5px dashed #F6D99A;border-radius:10px;padding:6px 8px;max-width:340px;white-space:normal;">
+    <div style="font-size:11px;font-weight:700;color:var(--orange-dark);">🛍️ Bahar se (Market / Loose) laaye?</div>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;align-items:center;">
+      <input id="dmMkQty${r}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="qty" oninput="this.dataset.touched='1';mkRefresh(${r})" style="width:70px;${inp}">
+      <span id="dmMkUnit${r}" style="font-size:11.5px;color:var(--ink-soft);font-weight:600;"></span>
+      <input id="dmMkRate${r}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="₹ rate / unit" oninput="syncMkRate(${r},'rate')" style="width:92px;${inp}">
+      <input id="dmMkAmt${r}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="₹ kul amount" oninput="syncMkRate(${r},'amt')" style="width:100px;${inp}">
+    </div>
+    <div id="dmMkHint${r}" style="font-size:10.5px;margin-top:3px;font-weight:600;line-height:1.35;"></div>
+  </div>`;
+}
+function syncMkRate(row, src) {
+  const q = Number((document.getElementById('dmMkQty' + row) || {}).value) || 0;
+  const r = document.getElementById('dmMkRate' + row), a = document.getElementById('dmMkAmt' + row);
+  if (!r || !a) return;
+  if (src === 'amt') { if (q > 0 && Number(a.value) > 0) r.value = Math.round(Number(a.value) / q * 100) / 100; }
+  else if (Number(r.value) > 0) a.value = Math.round(Number(r.value) * q * 100) / 100;
+}
+// Approve qty / unit badalne par: godown mein kitna kam hai, kitna bahar se lana hai, approve ke baad stock kitna bachega
+function mkRefresh(row) {
+  row = Number(row);
+  const mq = document.getElementById('dmMkQty' + row); if (!mq) return;
+  const d = (STATE.demands || []).find(x => x._row === row); if (!d) return;
+  const pr = findProductByName(d['Item Name']); if (!pr) return;
+  const qEl = document.querySelector(`.dmApproveQty[data-row="${row}"]`);
+  const uSel = document.getElementById('dmRowUnit' + row);
+  const unit = (uSel && uSel.value && uSel.value !== '__new__') ? uSel.value : (d['Unit'] || pr['Unit']);
+  const qty = Number(qEl && qEl.value) || 0;
+  const f = unitFactorOf(pr, unit) || 1;
+  const cur = Number(pr[PROD_FIELD.CURRENT]) || 0;
+  const needN = toNativeQty(pr, qty, unit);
+  const shortU = Math.round(Math.max(0, needN - cur) / f * 1000) / 1000;
+  if (mq.dataset.touched !== '1') mq.value = shortU > 0 ? shortU : '';
+  const uEl = document.getElementById('dmMkUnit' + row); if (uEl) uEl.textContent = unit;
+  const mk = Number(mq.value) || 0;
+  const mkN = toNativeQty(pr, mk, unit);
+  const after = Math.round((cur + mkN - needN) * 1000) / 1000;
+  const hint = document.getElementById('dmMkHint' + row);
+  if (!hint) return;
+  let html, col = 'var(--ink-soft)';
+  if (qty <= 0) html = 'Approve qty daalo';
+  else if (mk > qty) { col = 'var(--red)'; html = 'Bahar se qty approve qty se zyada nahi ho sakti'; }
+  else if (shortU > 0 && mk <= 0) { col = 'var(--red)'; html = `⚠️ Godown mein ${stockPackSummary(pr).text} hai — ${shortU} ${escHtml(unit)} kam. Bahar se laaye ho to qty + rate daalo, warna stock minus ho jayega.`; }
+  else if (mk > 0) { col = '#92400E'; html = `🛍️ ${mk} ${escHtml(unit)} bahar se + ${Math.round((qty - mk) * 1000) / 1000} ${escHtml(unit)} godown se → approve ke baad godown stock ${after} ${escHtml(pr['Unit'])}. Rate ya kul amount zaroori.`; }
+  else { col = 'var(--green)'; html = '✔ Godown stock kaafi hai — bahar se kuch nahi'; }
+  hint.style.color = col; hint.innerHTML = html;
+}
 function rateLine(d) {
   if (!d || d['Rate'] === undefined || d['Rate'] === null || d['Rate'] === '') return '';
   return `<div style="font-size:11px;color:var(--ink);font-weight:600;margin-top:2px;">₹${d['Rate']}/${escHtml(d['Unit'] || '')}${(d['Amount'] !== '' && d['Amount'] !== undefined && d['Amount'] !== null) ? ` · Kul ₹${d['Amount']}` : ''}</div>`;
@@ -2401,7 +2500,7 @@ function approvedByLine(d) {
 function isDailyDemand(d) { return isDailyMarketType(itemStockType(d['Item Name'])); }
 // Supervisor: sirf Stocked pending gino (purana server ho to total par fallback)
 function pollPendingFor(r) {
-  if (STATE.user && STATE.user.permission === 'Supervisor' && r.pendingStocked !== undefined) return { count: r.pendingStocked, newest: r.newestStocked };
+  // Supervisor ab Daily Market bhi approve karta hai — isliye saari pending gino
   return { count: r.pending, newest: r.newest };
 }
 function itemStockType(itemName) {
@@ -2444,13 +2543,13 @@ function demandRowHtml(d, canApprove, canWrite) {
   // + "+ Naya Unit…" pattern as the Cashier's own raise-demand dropdown.
   // Everyone sees the final qty+unit once approved.
   const apprCell = (rowCanApprove && pending)
-    ? `<input type="number" min="0" inputmode="decimal" class="input dmApproveQty" data-row="${d._row}" value="${d['Qty Requested']}" oninput="syncDmRate(${d._row},'qty')" onkeydown="if(event.key==='Enter'){approveDemandRow(${d._row});}" style="width:70px;padding:5px 7px;font-size:13px;border:2px solid var(--orange);">
-       <select id="dmRowUnit${d._row}" class="input" style="width:auto;display:inline-block;padding:5px 6px;font-size:12px;margin-left:4px;" onchange="onUnitSelectChange(this)"></select>
+    ? `<input type="number" min="0" inputmode="decimal" class="input dmApproveQty" data-row="${d._row}" value="${d['Qty Requested']}" oninput="syncDmRate(${d._row},'qty');mkRefresh(${d._row})" onkeydown="if(event.key==='Enter'){approveDemandRow(${d._row});}" style="width:70px;padding:5px 7px;font-size:13px;border:2px solid var(--orange);">
+       <select id="dmRowUnit${d._row}" class="input" style="width:auto;display:inline-block;padding:5px 6px;font-size:12px;margin-left:4px;" onchange="onUnitSelectChange(this);mkRefresh(${d._row})"></select>
        ${isDailyMarket ? `<div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap;">
          <input id="dmRate${d._row}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="₹ rate / unit" oninput="syncDmRate(${d._row},'rate')" style="width:96px;padding:5px 7px;font-size:12.5px;border:2px solid var(--yellow);">
          <input id="dmAmt${d._row}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="₹ kul amount" oninput="syncDmRate(${d._row},'amt')" style="width:104px;padding:5px 7px;font-size:12.5px;border:2px solid var(--yellow);">
-       </div><div style="font-size:10.5px;color:var(--orange-dark);font-weight:600;margin-top:2px;">Kitne ka pada? Rate ya kul amount zaroori</div>${prevRateLine(d)}` : ''}`
-    : (approved ? `<b style="color:var(--green);">${d['Approved Qty']}</b> ${d['Unit']}${rateLine(d)}${approvedByLine(d)}` : (rejected ? approvedByLine(d) || '—' : '—'));
+       </div><div style="font-size:10.5px;color:var(--orange-dark);font-weight:600;margin-top:2px;">Kitne ka pada? Rate ya kul amount zaroori</div>${prevRateLine(d)}` : marketBoxHtml(d)}`
+    : (approved ? `<b style="color:var(--green);">${d['Approved Qty']}</b> ${d['Unit']}${rateLine(d)}${marketLine(d)}${approvedByLine(d)}` : (rejected ? approvedByLine(d) || '—' : '—'));
   let actionCell = '';
   if (rowCanApprove) {
     // Daily-Market items are bought fresh from the market, often by
@@ -2492,7 +2591,7 @@ async function renderDemand() {
   // but with an approval UI instead of a raise button — a Pending demand is
   // just a request, no stock has moved yet; approving it is what actually
   // deducts warehouse stock (using the approved qty, not the requested one).
-  const canWrite = STATE.user.permission === 'Cashier';
+  const canWrite = STATE.user.permission === 'Cashier' || STATE.user.permission === 'Supervisor';   // Supervisor sirf Daily Market demand daal sakta hai
   const canApprove = canApproveStocked();
   // Supervisor's queue is action-focused: only Pending requests need
   // attention, grouped by date so a busy day is easy to scan. Once
@@ -2501,7 +2600,7 @@ async function renderDemand() {
   // Admin keeps seeing the complete, unfiltered history (all statuses).
   // Supervisor: all Pending + anything approved/rejected in the last 2 days (approved stays visible in GREEN).
   // Supervisor ko sirf Stocked demand dikhti hai — Daily Market wali Cashier ka kaam hai
-  const visibleDemands = STATE.demands.filter(d => demandInRange(d, canApprove && DEMAND_RANGE.mode === '4d') && !(STATE.user.permission === 'Supervisor' && isDailyDemand(d)));
+  const visibleDemands = STATE.demands.filter(d => demandInRange(d, canApprove && DEMAND_RANGE.mode === '4d'));
   const colspan = 8 + (canApprove ? 2 : 0) + (canWrite ? 1 : 0);
   const emptyMsg = canApprove ? 'Koi demand nahi hai.' : 'No demands raised yet.';
   let bodyHtml;
@@ -2514,10 +2613,10 @@ async function renderDemand() {
   }
   const main = document.getElementById('mainContent');
   const _typed = {}; document.querySelectorAll('.dmApproveQty').forEach(i => { if (i.value !== i.defaultValue) _typed[i.dataset.row] = i.value; });
-  const _typedX = {}; document.querySelectorAll('[id^="dmRate"],[id^="dmAmt"],[id^="dmRemarks"]').forEach(i => { if (i.value) _typedX[i.id] = i.value; });
+  const _typedX = {}; document.querySelectorAll('[id^="dmRate"],[id^="dmAmt"],[id^="dmRemarks"],[id^="dmMkQty"],[id^="dmMkRate"],[id^="dmMkAmt"]').forEach(i => { if (i.value && !(i.id.indexOf('dmMkQty') === 0 && i.dataset.touched !== '1')) _typedX[i.id] = i.value; });
   main.innerHTML = `
   <div class="flex justify-between items-center mb-4">
-    <p style="color:var(--ink-soft);font-size:13px;">${canApprove ? 'Stocked items: Approve Qty box mein qty daalo (default = requested) aur ✔ Approve dabao — warehouse stock utna hi deduct hoga (stock kam ho to bhi approve ho sakta hai).' + (isHero() ? ' Daily-Market items bhi yahan dikhte hain (Cashier ya Hero approve karta hai).' : ' Yahan sirf Stocked demands dikhti hain — Daily Market wali Cashier khud approve karta hai.') : (canWrite ? 'Stocked item ki demand Supervisor approve karega. Daily-Market item (jaise roz mandi se aane wali cheezein) khud approve kar sakte ho — inme warehouse stock deduct nahi hota.' : 'Cashier raises a request — Stocked items Supervisor approve karta hai, Daily-Market items Cashier khud.')}</p>
+    <p style="color:var(--ink-soft);font-size:13px;">${canApprove ? 'Stocked items: Approve Qty box mein qty daalo (default = requested) aur ✔ Approve dabao — warehouse stock utna hi deduct hoga. Godown mein stock kam ho to 🛍️ \"Bahar se\" box mein jitna market se laaye wo qty + rate daalo — stock minus nahi hoga.' + (isHero() ? ' Daily-Market items bhi yahan dikhte hain (Cashier / Supervisor / Hero approve kar sakta hai).' : ' Daily-Market items bhi yahan dikhte hain — rate / kul amount ke saath approve karo (Cashier ya Supervisor, jo pehle kare).') : (canWrite ? 'Stocked item ki demand Supervisor approve karega. Daily-Market item (jaise roz mandi se aane wali cheezein) khud approve kar sakte ho — inme warehouse stock deduct nahi hota.' : 'Cashier raises a request — Stocked items Supervisor approve karta hai, Daily-Market items Cashier khud.')}</p>
     ${canWrite ? `<button class="btn btn-primary" onclick="goTo('demandEntry')">+ Raise Demand</button>` : ''}
   </div>
   ${demandFilterBar()}
@@ -2528,7 +2627,7 @@ async function renderDemand() {
   </div>
   `;
   Object.keys(_typed).forEach(r => { const el = document.querySelector(`.dmApproveQty[data-row="${r}"]`); if (el) el.value = _typed[r]; });
-  Object.keys(_typedX).forEach(id => { const el = document.getElementById(id); if (el) el.value = _typedX[id]; });
+  Object.keys(_typedX).forEach(id => { const el = document.getElementById(id); if (el) { el.value = _typedX[id]; if (id.indexOf('dmMkQty') === 0) el.dataset.touched = '1'; } });
   initDemandRowUnitSelects();
 }
 // Populates each row's correctable unit dropdown (native Unit + Base Unit +
@@ -2544,6 +2643,7 @@ function initDemandRowUnitSelects() {
     // Sirf item ka Unit / Base Unit — galat purana unit ho to item ka Unit select ho jata hai. Naya unit sirf Hero.
     sel.innerHTML = unitOptionsFor(pr, d['Unit'] || pr['Unit'], true, isHero());
     sel.dataset.prevValue = sel.value; sel.dataset.item = pr['Item Name (Standardized)'];
+    mkRefresh(d._row);
   });
 }
 // Optimistic: the rows vanish from the list INSTANTLY and the stock numbers update on
@@ -2590,7 +2690,7 @@ function rejectDemandRow(row) {
 // (not blocked) for Stocked items — the server just comes back with a
 // warning toast instead of rejecting it. Daily-Market items never touch
 // Current Stock at all (no finite warehouse stock to deplete).
-async function approveDemandRow(row) {
+async function approveDemandRow(row, skipShortCheck) {
   row = Number(row);
   const qtyInput = document.querySelector(`.dmApproveQty[data-row="${row}"]`);
   if (!qtyInput) return;
@@ -2610,6 +2710,35 @@ async function approveDemandRow(row) {
     if (!(Number(amount) > 0)) amount = Math.round(Number(rate) * approvedQty * 100) / 100;
     rate = Number(rate); amount = Number(amount);
   }
+  // 🆕 Stocked: bahar se (market / loose) laaya hua hissa
+  let mkQty = 0, mkRate = '', mkAmt = '';
+  if (!isDailyMarket && approvedQty > 0) {
+    const mqEl = document.getElementById('dmMkQty' + row);
+    mkQty = mqEl && mqEl.value !== '' ? Number(mqEl.value) : 0;
+    if (isNaN(mkQty) || mkQty < 0) { toast('Bahar se qty sahi daalo', 'error'); if (mqEl) mqEl.focus(); return; }
+    if (mkQty > approvedQty) { toast('Bahar se laayi qty approve qty se zyada nahi ho sakti', 'error'); if (mqEl) mqEl.focus(); return; }
+    if (mkQty > 0) {
+      mkRate = (document.getElementById('dmMkRate' + row) || {}).value || '';
+      mkAmt = (document.getElementById('dmMkAmt' + row) || {}).value || '';
+      if (!(Number(mkRate) > 0) && !(Number(mkAmt) > 0)) { toast('Bahar se liya hai — kitne ka pada? Rate ya kul amount daalo', 'error'); (document.getElementById('dmMkRate' + row) || mqEl).focus(); return; }
+      if (!(Number(mkRate) > 0)) mkRate = Math.round(Number(mkAmt) / mkQty * 100) / 100;
+      if (!(Number(mkAmt) > 0)) mkAmt = Math.round(Number(mkRate) * mkQty * 100) / 100;
+      mkRate = Number(mkRate); mkAmt = Number(mkAmt);
+    }
+    // godown + bahar se mila kar bhi poora na pade to pehle puchho (stock minus ho jayega)
+    const uSel0 = document.getElementById('dmRowUnit' + row);
+    const u0 = (uSel0 && uSel0.value && uSel0.value !== '__new__') ? uSel0.value : d0['Unit'];
+    if (pr && !skipShortCheck) {
+      const curN = Number(pr[PROD_FIELD.CURRENT]) || 0, needN = toNativeQty(pr, approvedQty, u0), mkN0 = toNativeQty(pr, mkQty, u0);
+      if (curN + mkN0 + 1e-9 < needN) {
+        confirmDialog('Godown mein stock kam hai', `${d0['Item Name']}: godown mein ${stockPackSummary(pr).text} hai, aap ${approvedQty} ${u0} approve kar rahe ho${mkQty > 0 ? ` (bahar se ${mkQty} ${u0} mila kar bhi kam padega)` : ' (bahar se kuch nahi)'}. Approve karne par godown stock minus ho jayega. Phir bhi approve karein?`, () => approveDemandRow(row, true));
+        return;
+      }
+    }
+  }
+  const mkPatch = (!isDailyMarket && approvedQty > 0)
+    ? (mkQty > 0 ? { Source: mkQty >= approvedQty ? 'Market' : 'Godown + Market', 'Market Qty': mkQty, 'Market Rate': mkRate, 'Market Amount': mkAmt } : { Source: 'Godown' })
+    : {};
   const btn = document.getElementById('dmAppr' + row); if (btn) btn.disabled = true;
   // The approver may have corrected the Unit (see initDemandRowUnitSelects) —
   // only send it along if it actually differs from what's stored, so it
@@ -2621,10 +2750,13 @@ async function approveDemandRow(row) {
   // immediately visible to Supervisor/Admin, no separate step needed.
   const remarksEl = document.getElementById('dmRemarks' + row);
   const remarks = remarksEl ? remarksEl.value.trim() : '';
-  const items = [{ row, approvedQty, ...(unitOverride ? { unit: unitOverride } : {}), ...(remarks ? { feedback: remarks } : {}), ...(isDailyMarket ? { rate, amount } : {}) }];
-  const d = localMarkDemand(row, { Status: 'Approved', ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': new Date().toISOString(), 'Approved By': STATE.user.name + ' (' + STATE.user.permission + ')', ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': new Date().toISOString() } : {}) });
-  if (d && !isDailyMarket) localAdjustProduct(d['Item Name'], { [PROD_FIELD.APPROVED]: approvedQty });
-  if (d) APPROVED_OVERLAY[row] = { item: normNameKey(d['Item Name']), at: Date.now(), patch: { Status: 'Approved', ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': d['Approved At'], 'Approved By': d['Approved By'], ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': d['Feedback At'] } : {}) } };
+  const items = [{ row, approvedQty, ...(unitOverride ? { unit: unitOverride } : {}), ...(remarks ? { feedback: remarks } : {}), ...(isDailyMarket ? { rate, amount } : {}), ...(mkQty > 0 ? { marketQty: mkQty, marketRate: mkRate, marketAmount: mkAmt } : {}) }];
+  const d = localMarkDemand(row, { Status: 'Approved', ...mkPatch, ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': new Date().toISOString(), 'Approved By': STATE.user.name + ' (' + STATE.user.permission + ')', ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': new Date().toISOString() } : {}) });
+  const _un = unitOverride || d0['Unit'];
+  const nativeA = pr ? toNativeQty(pr, approvedQty, _un) : approvedQty;
+  const nativeM = pr ? toNativeQty(pr, mkQty, _un) : mkQty;
+  if (d && !isDailyMarket) localAdjustProduct(d['Item Name'], { [PROD_FIELD.APPROVED]: nativeA, [PROD_FIELD.PURCHASE]: nativeM });
+  if (d) APPROVED_OVERLAY[row] = { item: normNameKey(d['Item Name']), at: Date.now(), patch: { Status: 'Approved', ...mkPatch, ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': d['Approved At'], 'Approved By': d['Approved By'], ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': d['Feedback At'] } : {}) } };
   renderDemand();                                   // instant -> row is green
   LAST_PENDING_DEMAND_COUNT = Math.max(0, (LAST_PENDING_DEMAND_COUNT || 1) - 1); setDemandNavBadge(LAST_PENDING_DEMAND_COUNT);
   toast('Demand approve ho gayi ✔');
@@ -2634,7 +2766,7 @@ async function approveDemandRow(row) {
     if (failed.length) {
       delete APPROVED_OVERLAY[row];
       const dd = localMarkDemand(row, { Status: 'Pending', 'Approved Qty': '', ...(unitOverride ? { Unit: d0['Unit'] } : {}) });
-      if (dd && !isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -approvedQty });
+      if (dd && !isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -nativeA, [PROD_FIELD.PURCHASE]: -nativeM });
       toast(failed[0].error, 'error');
     } else {
       (r.results || []).forEach(x => { if (x.product) applyServerProduct(x.product); });
@@ -2645,7 +2777,7 @@ async function approveDemandRow(row) {
   } catch (e) {
     delete APPROVED_OVERLAY[row];
     const dd = localMarkDemand(row, { Status: 'Pending', 'Approved Qty': '', ...(unitOverride ? { Unit: d0['Unit'] } : {}) });
-    if (dd && !isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -approvedQty });
+    if (dd && !isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -nativeA, [PROD_FIELD.PURCHASE]: -nativeM });
     toast(e.message + ' — demand wapas list mein aa gayi', 'error'); invalidateApiCache(); renderDemand();
   }
 }
@@ -2709,8 +2841,8 @@ async function renderDemandEntry() {
   <div class="grid md:grid-cols-2 gap-5 items-start">
     <div class="card p-5">
       <label class="label">Demand kis cheez ki hai?</label>
-      <div class="grid grid-cols-2 gap-3 mb-2">
-        <button type="button" id="dmTypeStocked" class="btn" onclick="setDmType('Stocked')"><span>📦 Stocked</span><span style="font-size:11px;font-weight:500;">warehouse se</span></button>
+      <div class="grid ${STATE.user.permission === 'Supervisor' ? 'grid-cols-1' : 'grid-cols-2'} gap-3 mb-2">
+        ${STATE.user.permission === 'Supervisor' ? '' : `<button type="button" id="dmTypeStocked" class="btn" onclick="setDmType('Stocked')"><span>📦 Stocked</span><span style="font-size:11px;font-weight:500;">warehouse se</span></button>`}
         <button type="button" id="dmTypeDaily" class="btn" onclick="setDmType('Daily')"><span>🛒 Daily Market</span><span style="font-size:11px;font-weight:500;">mandi / roz ka saman</span></button>
       </div>
       <p id="dmTypeHint" style="color:var(--ink-soft);font-size:12px;margin:0 0 12px;"></p>
@@ -2755,7 +2887,7 @@ function renderDemandHistoryPanel() {
     const pillClass = approved ? 'pill-ok' : (rejected ? 'pill-bad' : (cancelled ? 'pill-mute' : 'pill-warn'));
     return `<tr style="${rowStyle}">
     <td style="font-weight:600;">${d['Item Name']}</td><td>${d['Qty Requested']} ${d['Unit']}</td>
-    <td>${d['Raised By']}</td><td>${approved ? `<b style="color:var(--green);">${d['Approved Qty']}</b> ${d['Unit']}${rateLine(d)}${approvedByLine(d)}` : (rejected ? approvedByLine(d) || '—' : '—')}</td><td style="max-width:180px;white-space:normal;color:var(--ink-soft);font-size:12.5px;">${d['Notes'] || '—'}</td><td>${feedbackCellHtml(d)}</td><td>${new Date(d['Timestamp']).toLocaleString([], {dateStyle:'short', timeStyle:'short'})}</td>
+    <td>${d['Raised By']}</td><td>${approved ? `<b style="color:var(--green);">${d['Approved Qty']}</b> ${d['Unit']}${rateLine(d)}${marketLine(d)}${approvedByLine(d)}` : (rejected ? approvedByLine(d) || '—' : '—')}</td><td style="max-width:180px;white-space:normal;color:var(--ink-soft);font-size:12.5px;">${d['Notes'] || '—'}</td><td>${feedbackCellHtml(d)}</td><td>${new Date(d['Timestamp']).toLocaleString([], {dateStyle:'short', timeStyle:'short'})}</td>
     <td><span class="pill ${pillClass}">${status}</span></td>
     <td>${editable ? `
       <button class="btn btn-outline" style="padding:3px 8px;font-size:11.5px;" onclick='openEditDemand(${JSON.stringify(d)})'>Edit</button>
@@ -2868,17 +3000,18 @@ function paintDmType() {
   const on = 'background:linear-gradient(135deg,var(--orange),var(--orange-dark));color:#fff;box-shadow:0 6px 16px rgba(234,88,12,.28);';
   const off = 'background:#fff;color:var(--orange-dark);border:1.5px solid #F2D9BF;';
   const a = document.getElementById('dmTypeStocked'), b = document.getElementById('dmTypeDaily'), h = document.getElementById('dmTypeHint');
-  if (!a || !b) return;
+  if (!b) return;
   const base = 'padding:12px;line-height:1.3;flex-direction:column;gap:2px;text-align:center;';
-  a.style.cssText = base + (DM_TYPE === 'Stocked' ? on : off);
+  if (a) a.style.cssText = base + (DM_TYPE === 'Stocked' ? on : off);
   b.style.cssText = base + (DM_TYPE === 'Daily' ? on : off);
   if (h) h.innerHTML = DM_TYPE === 'Daily'
-    ? '🛒 <b>Daily Market</b> — demand daalne ke baad <b>Canteen Demand</b> list mein jaake aap khud approve karoge (kitne ka pada — rate/amount ke saath).'
+    ? '🛒 <b>Daily Market</b> — demand daalne ke baad <b>Canteen Demand</b> list mein jaake approve karo (kitne ka pada — rate/amount ke saath). Cashier ya Supervisor dono approve kar sakte hain.'
     : '📦 <b>Stocked</b> — warehouse ka saman. Supervisor approve karega, tab stock ghatega.';
   const inp = document.getElementById('dmItemInput');
   if (inp) inp.placeholder = DM_TYPE === 'Daily' ? 'Sabzi / daily item search karo… (jaise Aloo, Pyaz)' : 'Warehouse item search karo… (jaise Goldie, Silver Poli)';
 }
 function setDmType(t, initial) {
+  if (STATE.user && STATE.user.permission === 'Supervisor') t = 'Daily';   // Supervisor sirf Daily Market demand daalta hai
   DM_TYPE = t === 'Daily' ? 'Daily' : 'Stocked';
   acInit('dmItemInput', dmTypeItems(DM_TYPE), onDmItemInput, null);
   paintDmType();
@@ -2956,6 +3089,7 @@ async function submitDemand() {
   if (!itemName) { toast('Item chuno', 'error'); return; }
   if (!match) { toast('Ye item list mein nahi hai — dropdown se chuno (naya item sirf Hero bana sakta hai)', 'error'); return; }
   if (!qty || qty <= 0) { toast('Quantity daalo', 'error'); return; }
+  if (STATE.user.permission === 'Supervisor' && !isDailyMarketType(match[PROD_FIELD.STOCKTYPE] || 'Stocked')) { toast('Supervisor sirf Daily Market item ki demand daal sakta hai — Stocked ki demand Cashier daalta hai', 'error'); return; }
   const unit = document.getElementById('dmUnit').value || match['Unit'];
   const displayItemName = match['Item Name (Standardized)'];
   const payload = { raisedBy: STATE.user.name, qty, notes, mode: 'existing', itemName: displayItemName, category: match['Category'], unit, demandUnit: unit };
@@ -5402,7 +5536,7 @@ async function refreshComplaints(force) {
         const n = CMP_ALL[0]; if (n) toast(`📣 Nayi complaint — ${n.From}: "${String(n.Message).slice(0, 50)}"`);
       }
       CMP_LAST_COUNT = CMP_ALL.length;
-      setNavCountBadge('complaints', STATE.page === 'complaints' ? 0 : open.length, 'var(--red)');
+      updateCmpNavBadge();
     }
     if (STATE.page === 'complaints' && !userBusy()) renderComplaintsList();
   } catch (e) {} finally { CMP_BUSY = false; }
@@ -5417,12 +5551,19 @@ function setNavCountBadge(key, n, color) {
   });
 }
 async function renderComplaints() {
-  await refreshComplaints(true);
+  if (canExpense()) await Promise.all([refreshComplaints(true), refreshExpenses(true)]);
+  else await refreshComplaints(true);
+  if (STATE.page !== 'complaints') return;
+  drawComplaintsPage();
+}
+function drawComplaintsPage() {
   if (STATE.page !== 'complaints') return;
   const main = document.getElementById('mainContent');
+  if (!canExpense()) CMP_TAB = 'complaints';
+  if (CMP_TAB === 'expenses') { main.innerHTML = cmpTabsHtml() + '<div id="expMount"></div>'; renderExpensePage(); return; }
   if (isComplaintAdmin()) {
     const staffNames = []; CMP_ALL.forEach(c => { if (!staffNames.some(n => sameItem(n.id, c['From ID']))) staffNames.push({ id: c['From ID'], name: c.From }); });
-    main.innerHTML = `
+    main.innerHTML = cmpTabsHtml() + `
     <div class="card p-4 mb-4">
       <div class="flex flex-wrap items-center gap-2">
         <div id="cmpFilterBar" class="flex flex-wrap gap-2"></div>
@@ -5434,7 +5575,7 @@ async function renderComplaints() {
     </div>
     <div id="cmpList"></div>`;
   } else {
-    main.innerHTML = `
+    main.innerHTML = cmpTabsHtml() + `
     <div class="grid md:grid-cols-2 gap-5 items-start">
       <div class="card p-5">
         <h3 style="font-size:15px;font-weight:700;margin:0 0 4px;">📣 Admin ko seedha bolo</h3>
@@ -5511,6 +5652,316 @@ async function updateComplaint(row, status, btn) {
     toast(status === 'Resolved' ? 'Resolved ✔' : status === 'Open' ? 'Phir se Open' : 'Jawab save ✔');
     CMP_BUSY = false; await refreshComplaints(true); renderComplaintsList();
   } catch (e) { toast(e.message, 'error'); btnRestore(btn, lbl); }
+}
+
+/* ================================================================
+   💸 KHARCHA / EXPENSE REQUESTS — Complaint page ka doosra tab.
+   Supervisor: kharcha maango (detail + amount + proof photo)
+     → Admin/Hero approve (green) / reject
+     → Admin paise bhejta hai (UPI/Bank/Cash + UTR)
+     → Supervisor asli receipt upload karta hai — tab tak "Receipt baaki" (pending) rehta hai
+     → Completed. Admin chahe to receipt dobara maang sakta hai.
+   ================================================================ */
+const EXP_CATS_UI = [['Machine Repair', '🔧'], ['Gas / Fuel', '⛽'], ['Bijli / Plumber', '💡'], ['Saaman / Bartan', '🍳'], ['Transport', '🛺'], ['Safai', '🧹'], ['Aur kuch', '💬']];
+const EXP_ST = {
+  Pending:   { t: '⏳ Approval baaki', c: 'pill-warn', bar: 'var(--yellow)' },
+  Approved:  { t: '✅ Approved — paise bhejne baaki', c: 'pill-ok', bar: 'var(--green)' },
+  Rejected:  { t: '❌ Rejected', c: 'pill-bad', bar: 'var(--red)' },
+  Paid:      { t: '🧾 Paise bheje — receipt baaki', c: 'pill-warn', bar: '#2563EB' },
+  Completed: { t: '✔ Complete', c: 'pill-ok', bar: '#166534' },
+};
+function isExpRequester() { return !!(STATE.user && STATE.user.permission === 'Supervisor'); }
+function isExpApprover() { return !!(STATE.user && ['Admin', 'Hero'].includes(STATE.user.permission)); }
+function canExpense() { return isExpRequester() || isComplaintAdmin(); }
+let EXP_ALL = [], EXP_BUSY = false, EXP_SEEN = null, EXP_FILTER = 'todo', EXP_CAT = 'Machine Repair', EXP_PHOTOS = [], EXP_MPHOTOS = [];
+let CMP_TAB = 'complaints';
+// kitne kaam "aapke" haath mein atke hain — Admin: approve + paise bhejna, Supervisor: receipt lagana
+function expTodo() {
+  if (isExpApprover() || isViewer()) return EXP_ALL.filter(e => e.Status === 'Pending' || e.Status === 'Approved');
+  if (isExpRequester()) return EXP_ALL.filter(e => e.Status === 'Paid');
+  return [];
+}
+function expSum(list, k) { return list.reduce((s, e) => s + (Number(e[k] !== '' && e[k] !== undefined ? e[k] : e.Amount) || 0), 0); }
+function updateCmpNavBadge() {
+  if (!STATE.user || STATE.page === 'complaints') { setNavCountBadge('complaints', 0); return; }
+  const n = (isComplaintAdmin() ? CMP_ALL.filter(c => c.Status !== 'Resolved').length : 0) + (canExpense() ? expTodo().length : 0);
+  setNavCountBadge('complaints', n, 'var(--red)');
+}
+async function refreshExpenses(force) {
+  if (!STATE.user || !canExpense() || EXP_BUSY || !navigator.onLine) return;
+  EXP_BUSY = true;
+  try {
+    EXP_ALL = await rawCall('getExpenses', {}) || [];
+    // naya kuch hua to ek baar toast (pehli baar load par nahi)
+    const now = {}; EXP_ALL.forEach(e => { now[e['Exp ID']] = e.Status; });
+    if (EXP_SEEN) {
+      EXP_ALL.forEach(e => {
+        const old = EXP_SEEN[e['Exp ID']]; if (old === e.Status) return;
+        if (isExpApprover() && !old && e.Status === 'Pending') toast(`💸 Naya kharcha request — ${e['Requested By']}: ${inr(e.Amount)} (${String(e.Title || '').slice(0, 40)})`);
+        if (isExpApprover() && old === 'Paid' && e.Status === 'Completed') toast(`🧾 ${e['Requested By']} ne receipt laga di — ${String(e.Title || '').slice(0, 40)}`);
+        if (isExpRequester() && e.Status === 'Approved') toast(`✅ Kharcha approve ho gaya — ${String(e.Title || '').slice(0, 40)} (${inr(e['Approved Amount'] || e.Amount)})`);
+        if (isExpRequester() && e.Status === 'Rejected') toast(`❌ Kharcha reject hua — ${String(e.Title || '').slice(0, 40)}`, 'error');
+        if (isExpRequester() && e.Status === 'Paid') toast(`💸 ${inr(e['Paid Amount'])} bhej diye gaye — ab receipt upload karo`);
+      });
+    }
+    EXP_SEEN = now;
+    updateCmpNavBadge();
+    if (STATE.page === 'complaints' && CMP_TAB === 'expenses' && !userBusy()) renderExpenseList();
+  } catch (e) {} finally { EXP_BUSY = false; }
+}
+function openExpenses() { CMP_TAB = 'expenses'; goTo('complaints'); }
+function switchCmpTab(t) { CMP_TAB = t; drawComplaintsPage(); updateCmpNavBadge(); }
+function cmpTabsHtml() {
+  if (!canExpense()) return '';
+  const cOpen = isComplaintAdmin() ? CMP_ALL.filter(c => c.Status !== 'Resolved').length : 0;
+  const eTodo = expTodo().length;
+  const b = (n) => n ? `<span style="background:var(--red);color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:1px 7px;margin-left:6px;">${n}</span>` : '';
+  const tab = (k, t, n) => `<button class="btn ${CMP_TAB === k ? 'btn-primary' : 'btn-outline'}" style="padding:9px 16px;font-size:14px;" onclick="switchCmpTab('${k}')">${t}${b(n)}</button>`;
+  return `<div class="flex flex-wrap gap-2 mb-4">${tab('complaints', '📣 Complaints', cOpen)}${tab('expenses', '💸 Kharcha (Expense)', eTodo)}</div>`;
+}
+function expThumbs(urls) {
+  const list = String(urls || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
+  return list.length ? `<div class="flex gap-2" style="flex-wrap:wrap;margin-top:6px;">${list.map(u => photoThumb(u)).join('')}</div>` : '';
+}
+function expCompress(file) {
+  return new Promise((res, rej) => {
+    if (!/^image\//.test(file.type || '')) return rej(new Error('Sirf photo (image) chalegi — PDF ki jagah uska screenshot lo'));
+    const fr = new FileReader();
+    fr.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const M = 1400, k = Math.min(1, M / Math.max(img.width, img.height));
+        const w = Math.round(img.width * k), h = Math.round(img.height * k);
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
+        res(c.toDataURL('image/jpeg', 0.78));
+      };
+      img.onerror = () => rej(new Error('Photo khul nahi payi — doosri photo try karo'));
+      img.src = fr.result;
+    };
+    fr.onerror = () => rej(new Error('Photo read nahi hui'));
+    fr.readAsDataURL(file);
+  });
+}
+// which: 'form' (nayi request) ya 'modal' (payment / receipt)
+async function expPickPhotos(input, which) {
+  const arr = which === 'form' ? EXP_PHOTOS : EXP_MPHOTOS;
+  const files = Array.from(input.files || []);
+  input.value = '';
+  for (const f of files) {
+    if (arr.length >= 3) { toast('Zyada se zyada 3 photo', 'error'); break; }
+    try { arr.push(await expCompress(f)); } catch (e) { toast(e.message, 'error'); }
+  }
+  paintExpPicked(which);
+}
+function expRemovePhoto(which, i) { (which === 'form' ? EXP_PHOTOS : EXP_MPHOTOS).splice(i, 1); paintExpPicked(which); }
+function paintExpPicked(which) {
+  const el = document.getElementById(which === 'form' ? 'expPicked' : 'expMPicked'); if (!el) return;
+  const arr = which === 'form' ? EXP_PHOTOS : EXP_MPHOTOS;
+  el.innerHTML = arr.map((d, i) => `<div style="position:relative;"><img src="${d}" style="width:64px;height:64px;object-fit:cover;border-radius:10px;border:1.5px solid var(--line);">
+    <button type="button" onclick="expRemovePhoto('${which}',${i})" style="position:absolute;top:-7px;right:-7px;background:var(--red);color:#fff;border:none;border-radius:999px;width:22px;height:22px;font-size:12px;cursor:pointer;">✕</button></div>`).join('');
+}
+function expPhotoInput(which, label) {
+  return `<label class="btn btn-outline w-full" style="cursor:pointer;justify-content:center;">📷 ${label}
+      <input type="file" accept="image/*" multiple style="display:none;" onchange="expPickPhotos(this,'${which}')"></label>
+    <div id="${which === 'form' ? 'expPicked' : 'expMPicked'}" class="flex gap-3 mt-2" style="flex-wrap:wrap;"></div>`;
+}
+function renderExpensePage() {
+  const m = document.getElementById('expMount'); if (!m) return;
+  if (isExpRequester()) {
+    m.innerHTML = `
+    <div class="grid md:grid-cols-2 gap-5 items-start">
+      <div class="card p-5">
+        <h3 style="font-size:15px;font-weight:700;margin:0 0 4px;">💸 Kharcha ke liye paise maango</h3>
+        <p style="color:var(--ink-soft);font-size:12.5px;margin:0 0 12px;">Machine kharab, gas, plumber, koi bhi kharcha — poori detail + amount + proof daalo. Admin approve karke paise bhejega, phir aapko <b>asli receipt</b> upload karni hogi.</p>
+        <label class="label">Kis cheez ka kharcha?</label>
+        <div id="expCatBtns" class="grid grid-cols-2 md:grid-cols-3 gap-2 mb-3"></div>
+        <label class="label">Short title</label>
+        <input id="expTitle" class="input mb-3" maxlength="120" placeholder="Jaise: Fryer machine ka thermostat kharab">
+        <label class="label">Poori detail</label>
+        <textarea id="expDetails" class="input mb-3" rows="4" maxlength="2000" placeholder="Kya hua, kab hua, kaun theek karega, kitne din lagenge…"></textarea>
+        <label class="label">Kitna kharcha aayega (₹)</label>
+        <input id="expAmount" class="input mb-3" type="number" inputmode="decimal" min="1" step="0.01" placeholder="Jaise: 1850">
+        <label class="label">Proof photo (bill / estimate / kharab cheez) — 3 tak</label>
+        ${expPhotoInput('form', 'Photo lo / chuno')}
+        <button class="btn btn-primary w-full mt-4" onclick="submitExpense(this)">📤 Approval ke liye bhejo</button>
+      </div>
+      <div class="card p-5">
+        <h3 style="font-size:15px;font-weight:700;margin:0 0 10px;">Meri kharcha requests</h3>
+        <div id="expList"></div>
+      </div>
+    </div>`;
+    paintExpCats(); paintExpPicked('form');
+  } else {
+    m.innerHTML = `<div id="expSummary" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4"></div>
+      <div class="card p-4 mb-4"><div id="expFilterBar" class="flex flex-wrap gap-2"></div>
+      <p style="font-size:12px;color:var(--ink-soft);margin:8px 0 0;">Flow: <b>Approve</b> → online paise bhejo → <b>💸 Paise bhej diye</b> dabao → Supervisor receipt lagayega tab tak "Receipt baaki" dikhega.</p></div>
+      <div id="expList"></div>`;
+  }
+  renderExpenseList();
+}
+function paintExpCats() {
+  const el = document.getElementById('expCatBtns'); if (!el) return;
+  el.innerHTML = EXP_CATS_UI.map(([t, ic]) => `<button type="button" class="btn ${EXP_CAT === t ? 'btn-primary' : 'btn-outline'}" style="padding:9px 8px;font-size:13px;" onclick="EXP_CAT='${t}';paintExpCats()">${ic} ${t}</button>`).join('');
+}
+async function submitExpense(btn) {
+  const title = document.getElementById('expTitle'), det = document.getElementById('expDetails'), amt = document.getElementById('expAmount');
+  if (!title.value.trim()) { toast('Short title likho', 'error'); title.focus(); return; }
+  if (!det.value.trim()) { toast('Poori detail likho', 'error'); det.focus(); return; }
+  if (!(Number(amt.value) > 0)) { toast('Amount daalo', 'error'); amt.focus(); return; }
+  if (!EXP_PHOTOS.length) { toast('Proof ki kam se kam 1 photo lagao', 'error'); return; }
+  btnSaving(btn, 'Bhej rahe… (photo upload)');
+  try {
+    await api('addExpense', { category: EXP_CAT, title: title.value.trim(), details: det.value.trim(), amount: Number(amt.value), photos: EXP_PHOTOS.slice() });
+    title.value = ''; det.value = ''; amt.value = ''; EXP_PHOTOS = []; paintExpPicked('form');
+    toast('Admin ko bhej diya ✔ — approve hote hi yahin dikhega');
+    btnRestore(btn, '📤 Approval ke liye bhejo');
+    EXP_BUSY = false; await refreshExpenses(true); renderExpenseList();
+  } catch (e) { toast(e.message, 'error'); btnRestore(btn); }
+}
+function expStepper(s) {
+  const steps = ['Request', 'Approved', 'Paise bheje', 'Receipt'];
+  const at = { Pending: 0, Approved: 1, Paid: 2, Completed: 3, Rejected: 0 }[s] || 0;
+  return `<div class="flex items-center gap-1" style="margin:10px 0 4px;flex-wrap:wrap;">${steps.map((t, i) => {
+    const done = s !== 'Rejected' && i <= at, cur = s !== 'Rejected' && s !== 'Completed' && i === at + 1;
+    return `<span style="font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;${done ? 'background:#DCFCE7;color:#166534;' : cur ? 'background:#FEF3C7;color:#92400E;' : 'background:#F1EEE8;color:#9C8E7E;'}">${done ? '✔' : cur ? '⏳' : '○'} ${t}</span>${i < 3 ? '<span style="color:#CBBFAF;">›</span>' : ''}`;
+  }).join('')}</div>`;
+}
+function renderExpenseList() {
+  const el = document.getElementById('expList'); if (!el) return;
+  const approver = isExpApprover(), viewAll = approver || isViewer();
+  let list = EXP_ALL.slice();
+  if (viewAll) {
+    const by = (s) => EXP_ALL.filter(e => e.Status === s);
+    const month = todayISO().slice(0, 7);
+    const paidMonth = EXP_ALL.filter(e => (e.Status === 'Paid' || e.Status === 'Completed') && String(e['Paid At'] || '').slice(0, 7) === month);
+    const sm = document.getElementById('expSummary');
+    const box = (ic, lbl, n, amt, bad, f) => `<div class="card p-4 stat-click" role="button" onclick="EXP_FILTER='${f}';renderExpenseList()" style="${bad ? 'border:2px solid #F5A3A3;background:#FFF5F5;' : ''}">
+      <div style="font-size:12px;color:var(--ink-soft);font-weight:600;">${ic} ${lbl}</div><div class="statnum" style="color:${bad ? 'var(--red)' : 'var(--ink)'};">${n}</div><div style="font-size:12px;color:var(--ink-soft);">${amt}</div></div>`;
+    if (sm) sm.innerHTML = box('⏳', 'Approve karna hai', by('Pending').length, inr(expSum(by('Pending'), 'Amount')), by('Pending').length > 0, 'Pending')
+      + box('💸', 'Paise bhejne hain', by('Approved').length, inr(expSum(by('Approved'), 'Approved Amount')), by('Approved').length > 0, 'Approved')
+      + box('🧾', 'Receipt baaki', by('Paid').length, inr(expSum(by('Paid'), 'Paid Amount')), false, 'Paid')
+      + box('📅', 'Is mahine diya', paidMonth.length, inr(expSum(paidMonth, 'Paid Amount')), false, 'all');
+    const cnt = { todo: by('Pending').length + by('Approved').length, Pending: by('Pending').length, Approved: by('Approved').length, Paid: by('Paid').length, Completed: by('Completed').length, Rejected: by('Rejected').length, all: EXP_ALL.length };
+    const fb = (k, t) => `<button class="btn ${EXP_FILTER === k ? 'btn-primary' : 'btn-outline'}" style="padding:7px 12px;font-size:13px;" onclick="EXP_FILTER='${k}';renderExpenseList()">${t} (${cnt[k]})</button>`;
+    const bar = document.getElementById('expFilterBar');
+    if (bar) bar.innerHTML = fb('todo', '🔴 Kaam baaki') + fb('Pending', '⏳ Approval') + fb('Approved', '💸 Payment') + fb('Paid', '🧾 Receipt baaki') + fb('Completed', '✔ Complete') + fb('Rejected', '❌ Rejected') + fb('all', 'Sab');
+    if (EXP_FILTER === 'todo') list = list.filter(e => e.Status === 'Pending' || e.Status === 'Approved');
+    else if (EXP_FILTER !== 'all') list = list.filter(e => e.Status === EXP_FILTER);
+  } else {
+    const rank = { Paid: 0, Approved: 1, Pending: 2, Completed: 3, Rejected: 4 };
+    list.sort((a, b) => (rank[a.Status] ?? 9) - (rank[b.Status] ?? 9));
+  }
+  const icon = (t) => (EXP_CATS_UI.find(x => x[0] === t) || ['', '💬'])[1];
+  el.innerHTML = list.length ? list.map(e => {
+    const st = EXP_ST[e.Status] || EXP_ST.Pending, r = e._row;
+    const approvedAmt = e['Approved Amount'] !== '' && e['Approved Amount'] !== undefined ? e['Approved Amount'] : e.Amount;
+    let actions = '';
+    if (approver && e.Status === 'Pending') actions = `<div class="grid gap-2 mt-3" style="grid-template-columns:120px 1fr;">
+        <input id="expApAmt${r}" class="input" type="number" inputmode="decimal" value="${Number(e.Amount) || ''}" title="Approve amount" style="padding:9px 10px;">
+        <input id="expNote${r}" class="input" maxlength="500" placeholder="Note (reject par zaroori)" style="padding:9px 10px;"></div>
+      <div class="flex gap-2 mt-2" style="flex-wrap:wrap;">
+        <button class="btn" style="padding:9px 16px;background:var(--green);color:#fff;font-weight:700;" onclick="decideExpense(${r},'Approved',this)">✅ Approve</button>
+        <button class="btn btn-outline" style="padding:9px 16px;color:var(--red);border-color:#F5A3A3;" onclick="decideExpense(${r},'Rejected',this)">❌ Reject</button></div>`;
+    else if (approver && e.Status === 'Approved') actions = `<button class="btn btn-primary mt-3" style="padding:10px 16px;font-weight:700;" onclick="openExpPayModal(${r})">💸 Paise bhej diye — mark karo</button>`;
+    else if (approver && e.Status === 'Paid') actions = `<div style="font-size:12.5px;color:#1D4ED8;margin-top:8px;font-weight:600;">⏳ Supervisor ki receipt ka intezaar · ${cmpAgo(e['Paid At'])}</div>`;
+    else if (approver && e.Status === 'Completed') actions = `<button class="btn btn-outline mt-3" style="padding:8px 14px;font-size:13px;" onclick="openExpReopenModal(${r})">↺ Receipt dobara maango</button>`;
+    else if (isExpRequester() && e.Status === 'Paid') actions = `<button class="btn btn-primary w-full mt-3" style="padding:11px;font-weight:800;" onclick="openExpReceiptModal(${r})">🧾 Receipt upload karo</button>
+      <div style="font-size:11.5px;color:var(--red);margin-top:5px;font-weight:600;">Jab tak receipt nahi lagaoge ye request pending rahegi.</div>`;
+    else if (isExpRequester() && e.Status === 'Pending') actions = `<div style="font-size:11.5px;color:var(--ink-soft);margin-top:6px;">Admin ke approval ka intezaar…</div>`;
+    else if (isExpRequester() && e.Status === 'Approved') actions = `<div style="font-size:12px;color:var(--green);margin-top:6px;font-weight:700;">✅ Approve ho gaya — Admin jald paise bhejega.</div>`;
+    return `<div class="card p-4 mb-3" style="border-left:5px solid ${st.bar};${e.Status === 'Approved' ? 'background:#F0FDF4;' : ''}">
+      <div class="flex items-start justify-between gap-2" style="flex-wrap:wrap;">
+        <div>${viewAll ? `<b style="font-size:14.5px;">${escHtml(e['Requested By'] || '')}</b> <span class="pill pill-mute" style="font-size:11px;">${escHtml(e.Role || '')}</span> ` : ''}<span class="pill pill-warn" style="font-size:11px;">${icon(e.Category)} ${escHtml(e.Category || '')}</span></div>
+        <span class="pill ${st.c}">${st.t}</span>
+      </div>
+      <div style="font-size:12px;color:var(--ink-soft);margin:4px 0 6px;">🕒 ${cmpTime(e.Timestamp)} · ${cmpAgo(e.Timestamp)}</div>
+      <div class="flex items-start justify-between gap-3"><b style="font-size:15px;">${escHtml(e.Title || '')}</b><span style="font-family:'Poppins',sans-serif;font-weight:800;font-size:18px;white-space:nowrap;">${inr(e.Amount)}</span></div>
+      <div style="font-size:13.5px;white-space:pre-wrap;margin-top:4px;">${escHtml(e.Details || '')}</div>
+      ${expThumbs(e['Proof URL'])}
+      ${e.Status === 'Rejected' ? '' : expStepper(e.Status)}
+      ${['Approved', 'Paid', 'Completed'].includes(e.Status) ? `<div style="font-size:12.5px;color:#166534;margin-top:6px;">✅ <b>${inr(approvedAmt)}</b> approve — ${escHtml(e['Approved By'] || '')} · ${cmpTime(e['Approved At'])}</div>` : ''}
+      ${e['Admin Note'] ? `<div style="margin-top:8px;background:${e.Status === 'Rejected' ? '#FEE2E2' : '#FEF3C7'};border-radius:10px;padding:8px 10px;font-size:13px;white-space:pre-wrap;"><b>${e.Status === 'Rejected' ? '❌ Reject wajah' : '📝 Admin note'}:</b> ${escHtml(e['Admin Note'])}</div>` : ''}
+      ${['Paid', 'Completed'].includes(e.Status) ? `<div style="margin-top:8px;background:#DBEAFE;border-radius:10px;padding:8px 10px;font-size:13px;"><b>💸 ${inr(e['Paid Amount'])} bheje</b> · ${escHtml(e['Payment Mode'] || '')}${e['Payment Ref'] ? ' · Ref: ' + escHtml(e['Payment Ref']) : ''}<br><span style="font-size:12px;color:var(--ink-soft);">${escHtml(e['Paid By'] || '')} · ${cmpTime(e['Paid At'])}</span>${expThumbs(e['Payment Proof URL'])}</div>` : ''}
+      ${e.Status === 'Completed' ? `<div style="margin-top:8px;background:#DCFCE7;border-radius:10px;padding:8px 10px;font-size:13px;"><b>🧾 Receipt lag gayi</b> · ${cmpTime(e['Receipt At'])}${e['Actual Spent'] !== '' && e['Actual Spent'] !== undefined ? ` · Asal kharcha <b>${inr(e['Actual Spent'])}</b>${Number(e['Actual Spent']) !== Number(e['Paid Amount']) ? ` <span style="color:${Number(e['Actual Spent']) < Number(e['Paid Amount']) ? '#166534' : 'var(--red)'};font-weight:700;">(${Number(e['Actual Spent']) < Number(e['Paid Amount']) ? inr(Number(e['Paid Amount']) - Number(e['Actual Spent'])) + ' bache' : inr(Number(e['Actual Spent']) - Number(e['Paid Amount'])) + ' zyada laga'})</span>` : ''}` : ''}${e['Receipt Note'] ? '<br>' + escHtml(e['Receipt Note']) : ''}${expThumbs(e['Receipt URL'])}</div>` : ''}
+      ${isViewer() ? '' : actions}
+    </div>`;
+  }).join('') : `<p style="color:var(--ink-soft);font-size:13.5px;">${viewAll ? 'Is filter mein koi kharcha request nahi. 👍' : 'Abhi tak koi kharcha request nahi bheji.'}</p>`;
+}
+function expByRow(row) { return EXP_ALL.find(e => Number(e._row) === Number(row)); }
+async function decideExpense(row, decision, btn) {
+  const e = expByRow(row); if (!e) return;
+  const note = (document.getElementById('expNote' + row) || {}).value || '';
+  const amtEl = document.getElementById('expApAmt' + row);
+  if (decision === 'Rejected' && !note.trim()) { toast('Reject ki wajah likho', 'error'); document.getElementById('expNote' + row).focus(); return; }
+  if (decision === 'Approved' && !(Number(amtEl && amtEl.value) > 0)) { toast('Approve amount daalo', 'error'); return; }
+  const lbl = btn.textContent; btnSaving(btn, '…');
+  try {
+    await api('decideExpense', { row, expId: e['Exp ID'], decision, note: note.trim(), approvedAmount: amtEl ? Number(amtEl.value) : '' });
+    toast(decision === 'Approved' ? 'Approve ✔ — ab online paise bhej ke "Paise bhej diye" dabao' : 'Reject kar diya');
+    EXP_BUSY = false; await refreshExpenses(true); renderExpenseList();
+  } catch (err) { toast(err.message, 'error'); btnRestore(btn, lbl); }
+}
+function openExpPayModal(row) {
+  const e = expByRow(row); if (!e) return;
+  EXP_MPHOTOS = [];
+  const amt = e['Approved Amount'] !== '' && e['Approved Amount'] !== undefined ? e['Approved Amount'] : e.Amount;
+  showModal(`<h3 style="font-size:16px;font-weight:800;margin:0 0 4px;">💸 Paise bhej diye</h3>
+    <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 12px;">${escHtml(e['Requested By'] || '')} · ${escHtml(e.Title || '')}</p>
+    <label class="label">Kitne bheje (₹)</label><input id="expPayAmt" class="input mb-3" type="number" inputmode="decimal" value="${Number(amt) || ''}">
+    <label class="label">Kaise bheje</label><select id="expPayMode" class="input mb-3">${['UPI', 'Bank Transfer', 'Cash', 'Other'].map(m => `<option>${m}</option>`).join('')}</select>
+    <label class="label">UTR / Transaction ID (optional)</label><input id="expPayRef" class="input mb-3" maxlength="80" placeholder="Jaise: 4123 5678 9012">
+    <label class="label">Payment screenshot (optional)</label>${expPhotoInput('modal', 'Screenshot lagao')}
+    <button class="btn btn-primary w-full mt-4" onclick="markExpensePaid(${row},this)">✔ Save — Supervisor ko receipt ke liye bolo</button>`);
+}
+async function markExpensePaid(row, btn) {
+  const e = expByRow(row); if (!e) return;
+  const amt = Number(document.getElementById('expPayAmt').value);
+  if (!(amt > 0)) { toast('Amount daalo', 'error'); return; }
+  btnSaving(btn, 'Save ho raha…');
+  try {
+    await api('markExpensePaid', { row, expId: e['Exp ID'], paidAmount: amt, mode: document.getElementById('expPayMode').value, ref: document.getElementById('expPayRef').value.trim(), photos: EXP_MPHOTOS.slice() });
+    closeModal(); EXP_MPHOTOS = []; toast('Payment mark ho gaya ✔ — ab Supervisor receipt lagayega');
+    EXP_BUSY = false; await refreshExpenses(true); renderExpenseList();
+  } catch (err) { toast(err.message, 'error'); btnRestore(btn); }
+}
+function openExpReceiptModal(row) {
+  const e = expByRow(row); if (!e) return;
+  EXP_MPHOTOS = [];
+  showModal(`<h3 style="font-size:16px;font-weight:800;margin:0 0 4px;">🧾 Receipt upload karo</h3>
+    <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 12px;">${escHtml(e.Title || '')} · Mile: <b>${inr(e['Paid Amount'])}</b></p>
+    <label class="label">Bill / receipt ki photo (zaroori) — 3 tak</label>${expPhotoInput('modal', 'Receipt ki photo')}
+    <label class="label mt-3">Asal mein kitna laga (₹) — optional</label><input id="expActual" class="input mb-3" type="number" inputmode="decimal" placeholder="${Number(e['Paid Amount']) || ''}">
+    <label class="label">Note (optional)</label><input id="expRNote" class="input mb-3" maxlength="500" placeholder="Jaise: ₹150 bache, galle mein rakhe">
+    <button class="btn btn-primary w-full mt-2" onclick="uploadExpenseReceipt(${row},this)">📤 Receipt bhejo</button>`);
+}
+async function uploadExpenseReceipt(row, btn) {
+  const e = expByRow(row); if (!e) return;
+  if (!EXP_MPHOTOS.length) { toast('Receipt ki photo lagao', 'error'); return; }
+  btnSaving(btn, 'Upload ho raha…');
+  try {
+    await api('uploadExpenseReceipt', { row, expId: e['Exp ID'], photos: EXP_MPHOTOS.slice(), actualSpent: document.getElementById('expActual').value.trim(), note: document.getElementById('expRNote').value.trim() });
+    closeModal(); EXP_MPHOTOS = []; toast('Receipt lag gayi ✔ — kharcha complete');
+    EXP_BUSY = false; await refreshExpenses(true); renderExpenseList();
+  } catch (err) { toast(err.message, 'error'); btnRestore(btn); }
+}
+function openExpReopenModal(row) {
+  const e = expByRow(row); if (!e) return;
+  showModal(`<h3 style="font-size:16px;font-weight:800;margin:0 0 4px;">↺ Receipt dobara maango</h3>
+    <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 12px;">${escHtml(e['Requested By'] || '')} · ${escHtml(e.Title || '')} — request phir "Receipt baaki" ho jayegi.</p>
+    <label class="label">Wajah</label><input id="expReNote" class="input mb-3" maxlength="300" placeholder="Jaise: bill saaf nahi dikh raha / amount match nahi">
+    <button class="btn btn-primary w-full" onclick="reopenExpenseReceipt(${row},this)">Bhejo</button>`);
+}
+async function reopenExpenseReceipt(row, btn) {
+  const e = expByRow(row); if (!e) return;
+  const note = document.getElementById('expReNote').value.trim();
+  if (!note) { toast('Wajah likho', 'error'); return; }
+  btnSaving(btn, '…');
+  try {
+    await api('reopenExpenseReceipt', { row, expId: e['Exp ID'], note });
+    closeModal(); toast('Supervisor se receipt dobara maangi');
+    EXP_BUSY = false; await refreshExpenses(true); renderExpenseList();
+  } catch (err) { toast(err.message, 'error'); btnRestore(btn); }
 }
 
 /* ================================================================
