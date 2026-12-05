@@ -29,7 +29,7 @@ const S = {
   PRODUCTS: "Product & Stock Master", ATTENDANCE: "Attendance", DEMAND: "Demand",
   PO: "Purchase Orders", STAFF: "Staff", WHLOG: "Warehouse Entry Log",
   CYLINDER: "Cylinder Entry", SETTINGS: "Settings", RATEHIST: "Rate History", MSG: "Messages", COMPLAINT: "Complaints",
-  PPDAY: "Petpooja Daily Sales", PPORD: "Petpooja Orders", ITEMREQ: "Item Requests", EXPENSE: "Expenses",
+  PPDAY: "Petpooja Daily Sales", PPORD: "Petpooja Orders", ITEMREQ: "Item Requests", EXPENSE: "Expenses", ATTFIX: "Attendance Corrections",
 };
 
 // =================== HELPERS ===================
@@ -233,7 +233,7 @@ async function readRowByHeaders(sheetName, row, wanted, aliases) {
 }
 
 // =================== CACHE ===================
-const TTL = { itemreq: 10, complaints: 10, messages: 10, expenses: 10, demands: 15, attendance: 20, products: 20, po: 20, po_batches: 20, mpo: 20, whlog: 20, cyl: 20, staff: 60, vendors: 60, settings: 60, ratehist: 60 };
+const TTL = { itemreq: 10, complaints: 10, messages: 10, expenses: 10, attfix: 10, demands: 15, attendance: 20, products: 20, po: 20, po_batches: 20, mpo: 20, whlog: 20, cyl: 20, staff: 60, vendors: 60, settings: 60, ratehist: 60 };
 let DATA_VER = 1; // har write par badhta hai — frontend isse turant refresh karta hai
 async function cached(key, builder) {
   const hit = cache.get(key); if (hit !== undefined) return hit;
@@ -769,6 +769,8 @@ const WRITE_ROLES = {
   // 🆕 Expense (kharcha) — Supervisor maangta hai, Admin/Hero approve karke paise bhejte hain
   addExpense: ["Supervisor"], uploadExpenseReceipt: ["Supervisor"],
   decideExpense: ["Admin", "Hero"], markExpensePaid: ["Admin", "Hero"], reopenExpenseReceipt: ["Admin", "Hero"],
+  // 🆕 Attendance correction — request sirf Cashier, approve sirf Hero
+  addAttFix: ["Cashier"], decideAttFix: ["Hero"],
 };
 // =================== 🔐 LOGIN TOKEN (har request par pehchaan) ===================
 // Login par server ek signed token deta hai — app use phone mein rakhta hai aur har request ke saath bhejta hai.
@@ -1977,6 +1979,113 @@ async function handleReopenExpenseReceipt(p) {
 }
 
 
+// =================== 🆕 ATTENDANCE CORRECTION (Cashier request → Hero approve → IN/OUT update) ===================
+// Cashier kisi bhi staff ki kisi bhi din (aaj ya pichhla) ki galat IN/OUT time ki request daalta hai.
+// Hero approve kare to wahi time Attendance sheet mein likh jata hai (editAttendancePunch wala hi raasta —
+// status Late/On Time dobara nikalta hai, report mein "✏️ modified" dikhta hai). Purana time + purani photo
+// "Attendance Corrections" sheet mein hamesha ke liye record rehti hai.
+const ATTFIX_HDR = ["Req ID", "Timestamp", "Requested By", "Requester ID", "Staff ID", "Staff Name", "Date", "Fix",
+  "Old IN", "Old OUT", "New IN", "New OUT", "Old IN Photo", "Old OUT Photo", "Reason", "Status", "Hero Note", "Decided By", "Decided At"];
+const ATTFIX_VIEW_ALL = ["Hero", "Viewer", "Admin", "SuperAdmin"];
+const ATTFIX_NO_ATT = ["Admin", "SuperAdmin", "Hero", "Viewer"];   // inki attendance nahi lagti
+function unq(v) { return String(v === undefined || v === null ? "" : v).trim().replace(/^'/, ""); }   // aage ka ' hatao
+function hhmm(v) { const m = unq(v).match(/^(\d{1,2}):(\d{2})$/); if (!m) return ""; const h = +m[1], mi = +m[2]; return (h < 24 && mi < 60) ? pad2(h) + ":" + pad2(mi) : ""; }
+function txtCell(v) { return v === "" || v === undefined || v === null ? "" : "'" + String(v); }   // sheet time/date na samjhe
+function timeOf(iso) { const m = String(iso || "").match(/T(\d{2}:\d{2})/); return m ? m[1] : ""; }
+async function readAttFix() {
+  const m = await sheetMeta();
+  if (!m[S.ATTFIX]) return [];
+  const objs = rowsToObjects(await readRange(S.ATTFIX, "A1:ZZ", "FORMATTED_VALUE"));
+  objs.forEach(o => { o.Timestamp = normalizeDateTime(o.Timestamp); o["Decided At"] = normalizeDateTime(o["Decided At"]); o.Status = o.Status || "Pending"; ["Date", "Old IN", "Old OUT", "New IN", "New OUT"].forEach(k => { o[k] = unq(o[k]); }); o.Date = normalizeDate(o.Date) || o.Date; });
+  return objs.filter(o => o["Req ID"]).reverse();
+}
+async function handleGetAttFix(p) {
+  const me = await staffOf(p);
+  if (!me) throw new Error("Login karo");
+  const role = String(me.Permission || "").trim();
+  const all = await cached("attfix", readAttFix);
+  if (ATTFIX_VIEW_ALL.includes(role)) return all.slice(0, 1500);
+  const uid = String(me.User || "").toLowerCase().trim();
+  return all.filter(r => String(r["Requester ID"] || "").toLowerCase().trim() === uid).slice(0, 300);
+}
+async function attRowFor(userId, dateISO) {
+  cache.del("attendance");
+  const att = await cached("attendance", readAttendance);
+  return att.find(r => String(r["User ID"] || "").toLowerCase().trim() === String(userId).toLowerCase().trim() && normalizeDate(r.Date) === dateISO) || null;
+}
+async function handleAddAttFix(p) {
+  await requireRole(p, ["Cashier"], "Attendance correction request");
+  const me = await staffOf(p);
+  const staff = await cached("staff", readStaff);
+  const st = staff.find(s => String(s.User || "").toLowerCase().trim() === String(p.staffId || "").toLowerCase().trim());
+  if (!st) throw new Error("Staff nahi mila — list se chuno");
+  if (ATTFIX_NO_ATT.includes(String(st.Permission || "").trim())) throw new Error("Is ID ki attendance nahi lagti");
+  const dateISO = normalizeDate(p.dateISO);
+  if (!dateISO) throw new Error("Date chuno");
+  const today = businessDateKey(new Date());
+  if (dateISO > today) throw new Error("Aage ki date ki correction nahi ho sakti");
+  if (dateISO < addDaysISO(today, -365)) throw new Error("1 saal se purani date ki correction nahi ho sakti");
+  const inT = hhmm(p.inTime), outT = hhmm(p.outTime);
+  if (p.inTime && !inT) throw new Error("IN time sahi nahi hai");
+  if (p.outTime && !outT) throw new Error("OUT time sahi nahi hai");
+  if (!inT && !outT) throw new Error("IN ya OUT — kam se kam ek sahi time daalo");
+  const reason = String(p.reason || "").trim().slice(0, 500);
+  if (!reason) throw new Error("Wajah likho (kya galat hua tha)");
+  const cur = await attRowFor(st.User, dateISO);
+  const oldIn = cur ? (cur["IN Time"] || "") : "", oldOut = cur ? (cur["OUT Time"] || "") : "";
+  if (!inT && !oldIn) throw new Error("Is din ka IN punch hi nahi hai — IN time bhi daalo");
+  if ((!inT || inT === timeOf(oldIn)) && (!outT || outT === timeOf(oldOut))) throw new Error("Naya time wahi hai jo pehle se laga hai — kuch badla nahi");
+  return withLock("attfix", async () => {
+    await ensureSheet(S.ATTFIX, ATTFIX_HDR);
+    cache.del("attfix");
+    const all = await cached("attfix", readAttFix);
+    const dup = all.find(r => r.Status === "Pending" && normH(r["Staff ID"]) === normH(st.User) && r.Date === dateISO);
+    if (dup) throw new Error(`${st.Name} ki ${dateISO} ki request pehle se Hero ke paas pending hai.`);
+    const id = "ATF-" + Date.now() + "-" + Math.floor(Math.random() * 90 + 10);
+    const row = await appendByHeaders(S.ATTFIX, {
+      "Req ID": id, "Timestamp": toISTISO(new Date()), "Requested By": me.Name || me.User, "Requester ID": me.User,
+      "Staff ID": st.User, "Staff Name": st.Name, "Date": txtCell(dateISO), "Fix": inT && outT ? "IN + OUT" : (inT ? "IN" : "OUT"),
+      "Old IN": txtCell(oldIn), "Old OUT": txtCell(oldOut), "New IN": txtCell(inT), "New OUT": txtCell(outT),
+      "Old IN Photo": cur ? (cur["IN Photo URL"] || "") : "", "Old OUT Photo": cur ? (cur["OUT Photo URL"] || "") : "",
+      "Reason": sheetTxt(reason), "Status": "Pending",
+    });
+    invalidate("attfix");
+    return { id, row };
+  });
+}
+async function handleDecideAttFix(p) {
+  await requireRole(p, ["Hero"], "Attendance correction approve");
+  const hero = await staffOf(p);
+  const decision = p.decision === "Rejected" ? "Rejected" : "Approved";
+  return withLock("attfix:" + Number(p.row), async () => {
+    const row = Number(p.row); if (!row || row < 2) throw new Error("Invalid request");
+    const r = await readRowByHeaders(S.ATTFIX, row, ATTFIX_HDR);
+    if (!r["Req ID"]) throw new Error("Request nahi mili — page refresh karo");
+    if (p.reqId && String(r["Req ID"]) !== String(p.reqId)) throw new Error("Sheet badal gayi hai — page refresh karke dobara try karo.");
+    const status = String(r.Status || "Pending").trim();
+    if (status !== "Pending") throw new Error("Ye request pehle hi " + status + " ho chuki hai.");
+    const note = String(p.note || "").trim().slice(0, 300);
+    if (decision === "Rejected" && !note) throw new Error("Reject ki wajah likho (Cashier ko dikhegi)");
+    const now = toISTISO(new Date());
+    if (decision === "Approved") {
+      const dateISO = normalizeDate(unq(r.Date));
+      const inT = hhmm(r["New IN"]), outT = hhmm(r["New OUT"]);
+      const staff = await cached("staff", readStaff);
+      const st = staff.find(s => normH(s.User) === normH(r["Staff ID"]));
+      if (!st) throw new Error("Ye staff ab Staff list mein nahi hai");
+      if (!dateISO || (!inT && !outT)) throw new Error("Request mein date/time sahi nahi hai");
+      await handleEditAttendancePunch({
+        userId: st.User, name: st.Name, designation: st.Designation, shift: st["Shift Timing"], dateISO,
+        inTime: inT || undefined, outTime: outT || undefined,
+        editedBy: (hero ? hero.Name : "Hero") + " (Cashier req: " + (r["Requested By"] || "") + ")",
+      });
+    }
+    await writeByHeaders(S.ATTFIX, row, { "Status": decision, "Hero Note": sheetTxt(note), "Decided By": hero ? hero.Name : "Hero", "Decided At": now });
+    invalidate("attfix", "attendance", "dash");
+    return { row, status: decision };
+  });
+}
+
 // =================== 🆕 NAYA ITEM REQUEST (Cashier / Supervisor → Hero approve) ===================
 // List mein item nahi hai to staff "Item Requests" sheet mein request bhejta hai.
 // Hero galti sudhaar ke approve karta hai → item Product Master mein banta hai,
@@ -2461,6 +2570,9 @@ async function dispatchAction(action, payload) {
   else if (action === "replyMessage") data = await handleReplyMessage(payload);
   else if (action === "markMessageSeen") data = await handleMarkMessageSeen(payload);
   else if (action === "getExpenses") data = await handleGetExpenses(payload);
+  else if (action === "getAttFix") data = await handleGetAttFix(payload);
+  else if (action === "addAttFix") data = await handleAddAttFix(payload);
+  else if (action === "decideAttFix") data = await handleDecideAttFix(payload);
   else if (action === "addExpense") data = await handleAddExpense(payload);
   else if (action === "decideExpense") data = await handleDecideExpense(payload);
   else if (action === "markExpensePaid") data = await handleMarkExpensePaid(payload);
