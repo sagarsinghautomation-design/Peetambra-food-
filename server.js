@@ -22,6 +22,37 @@ const auth = new google.auth.GoogleAuth({
   scopes: ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"],
 });
 const sheets = google.sheets({ version: "v4", auth });
+
+// 🆕 GOOGLE SHEETS AUTO-RETRY: 429 (quota) / 5xx / network ki temporary galti par khud dobara try karta hai.
+// Pehle aisi ek galti par approve "fail" ho kar wapas Pending dikhne lagta tha.
+// append aur structure-change (spreadsheets.batchUpdate) sirf 429 par retry hote hain (taaki double row na bane).
+function _gCode(e) { return Number(e && (e.code || e.status || (e.response && e.response.status))) || 0; }
+function _gTransient(e, strict) {
+  const c = _gCode(e), m = String((e && e.message) || "");
+  if (c === 429 || /rate.?limit|quota exceeded|RESOURCE_EXHAUSTED/i.test(m)) return true;
+  if (strict) return false;
+  return [500, 502, 503, 504].includes(c) || /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|network error|currently unavailable|backend error/i.test(m);
+}
+function _wrapRetry(obj, name, strict) {
+  const orig = obj[name].bind(obj);
+  obj[name] = async function (...args) {
+    for (let i = 0; ; i++) {
+      try { return await orig(...args); }
+      catch (e) {
+        if (i >= 5 || !_gTransient(e, strict)) throw e;
+        const wait = Math.min(8000, 700 * Math.pow(2, i)) + Math.floor(Math.random() * 400);
+        console.warn("Sheets retry", i + 1, name, _gCode(e), String(e.message || "").slice(0, 80));
+        await new Promise(r => setTimeout(r, wait));
+      }
+    }
+  };
+}
+_wrapRetry(sheets.spreadsheets.values, "get", false);
+_wrapRetry(sheets.spreadsheets.values, "update", false);
+_wrapRetry(sheets.spreadsheets.values, "batchUpdate", false);
+_wrapRetry(sheets.spreadsheets.values, "append", true);
+_wrapRetry(sheets.spreadsheets, "get", false);
+_wrapRetry(sheets.spreadsheets, "batchUpdate", true);
 const SHEET_ID = process.env.SHEET_ID;
 const APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || "";
 
@@ -942,11 +973,23 @@ async function handleAddDemand(p) {
 }
 
 async function approveOne(it, role, by) {
-  const row = Number(it.row); if (!row || row < 2) throw new Error("Invalid row");
+  let row = Number(it.row); if (!row || row < 2) throw new Error("Invalid row");
   const approved = Number(it.approvedQty);
   if (it.approvedQty === "" || it.approvedQty === undefined || isNaN(approved) || approved < 0) throw new Error("Approve qty sahi nahi hai");
-  const d = await readDemandRow(row);
+  let d = await readDemandRow(row);
+  // 🆕 Demand ID match: sheet mein row upar-neeche ho gayi ho to bhi SAHI demand approve ho (galat row kabhi nahi)
+  const wantId = String(it.demandId || "").trim();
+  if (wantId && String(d[0] || "").trim() !== wantId) {
+    const col = await readRange(S.DEMAND, "A1:A", "UNFORMATTED_VALUE");
+    const idx = col.findIndex((r, i) => i > 0 && String((r && r[0]) || "").trim() === wantId);
+    if (idx < 1) throw new Error("Ye demand sheet mein nahi mili (delete ya badal gayi) — page refresh karo.");
+    row = idx + 1; d = await readDemandRow(row);
+  }
   const status = String(d[7] || "Pending").trim();
+  // 🆕 IDEMPOTENT: pehle hi Approved hai (retry / double-tap / net slow) → dobara stock nahi badlega, seedha OK
+  if (status === "Approved") {
+    return { autoPO: null, result: { row, ok: true, already: true, approvedQty: num(d[10]), unit: String(d[5] || ""), rate: money(d[15]), amount: money(d[16]), approvedBy: String(d[14] || ""), approvedAt: normalizeDateTime(d[11]), warning: "", product: null, marketQty: num(d[18]), marketRate: money(d[19]), marketAmount: money(d[20]) } };
+  }
   if (status !== "Pending") throw new Error("Ye demand pehle hi " + status + " ho chuki hai.");
   const itemName = String(d[3] || "").trim();
   const item = await findProduct(itemName);
