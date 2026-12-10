@@ -306,7 +306,7 @@ const SWR_ACTIONS = new Set(['getProducts','getDemands','getStaff','getVendors',
 const STALE_MS = 4000;             // older than this -> revalidate in background
 const LS_CACHE_KEY = 'pfp_cache_v4';
 // 🆕 Naya version deploy hote hi purana saara cache apne aap saaf
-const APP_VERSION = '2026-12-05.2';
+const APP_VERSION = '2026-12-10.1';
 (function autoClearOldCache() {
   try {
     if (localStorage.getItem('pfp_app_ver') !== APP_VERSION) {
@@ -437,7 +437,7 @@ const APPROVED_OVERLAY = {};
 function applyApprovedOverlay(list) {
   if (!Array.isArray(list)) return list;
   const now = Date.now();
-  Object.keys(APPROVED_OVERLAY).forEach(k => { if (now - APPROVED_OVERLAY[k].at > 3 * 60 * 1000) delete APPROVED_OVERLAY[k]; });
+  Object.keys(APPROVED_OVERLAY).forEach(k => { if (!APPROVED_OVERLAY[k].hold && now - APPROVED_OVERLAY[k].at > 3 * 60 * 1000) delete APPROVED_OVERLAY[k]; });
   if (!Object.keys(APPROVED_OVERLAY).length) return list;
   list.forEach(d => {
     const o = APPROVED_OVERLAY[d._row];
@@ -465,6 +465,111 @@ function onCacheRefreshed(action, data) {
   } else if ((pg === 'stockEntry' || pg === 'manualPurchaseEntry') && action === 'getProducts') { STATE.products = data; }
 }
 loadPersistedCache();
+
+// =====================================================================
+// 🆕 APPROVE QUEUE — approve kabhi "gayab" nahi hota
+//  * Approve dabate hi row Approved (green) dikhti hai aur job phone/PC mein SAVE ho jati hai (reload / net band hone par bhi bachi rehti hai).
+//  * Jobs ek-ek karke server ko jaati hain (ek saath 10-20 request se server slow nahi hota, timeout nahi aata).
+//  * Net / server slow / Google busy ho to khud baar-baar dobara try karta hai — row Pending NAHI hoti.
+//  * Row wapas Pending SIRF tab hoti hai jab server pakka mana kare (jaise rate missing) — tab bada alert aata hai ki kyun.
+//  * "Already Approved" ko success maana jata hai (retry / double-tap safe).
+// =====================================================================
+const APPROVE_Q_KEY = 'pfp_approve_q_v1';
+let APPROVE_Q = [];
+let APPROVE_RUNNING = false;
+let APPROVE_FAILS = [];
+function saveApproveQ() { try { localStorage.setItem(APPROVE_Q_KEY, JSON.stringify(APPROVE_Q)); } catch (e) {} }
+function loadApproveQ() {
+  try { APPROVE_Q = JSON.parse(localStorage.getItem(APPROVE_Q_KEY) || '[]') || []; } catch (e) { APPROVE_Q = []; }
+  APPROVE_Q = APPROVE_Q.filter(j => j && j.row && j.items && Date.now() - j.at < 24 * 3600 * 1000);
+  APPROVE_Q.forEach(j => { j.wait = 0; APPROVED_OVERLAY[j.row] = { item: normNameKey(j.item), at: Date.now(), hold: true, patch: j.patch || { Status: 'Approved' } }; });
+  saveApproveQ();
+}
+function syncTagHtml(row) {
+  const j = APPROVE_Q.find(x => x.row === row);
+  if (!j) return '';
+  return `<div class="dmSyncTag" data-sync-row="${row}" style="font-size:10px;color:#92400E;font-weight:700;margin-top:3px;white-space:normal;">${j.tries > 0 ? '⏳ net / server slow — khud dobara try kar raha hai' : '⏳ server par save ho raha hai…'}</div>`;
+}
+function refreshSyncTags() {
+  document.querySelectorAll('.dmSyncTag').forEach(el => {
+    const j = APPROVE_Q.find(x => x.row === Number(el.getAttribute('data-sync-row')));
+    if (!j) el.remove(); else el.textContent = j.tries > 0 ? '⏳ net / server slow — khud dobara try kar raha hai' : '⏳ server par save ho raha hai…';
+  });
+}
+function isTransientApproveError(msg) {
+  return /SERVER_BUSY|too many|try again|dobara try|quota|rate.?limit|429|timeout|timed out|ETIMEDOUT|ECONN|socket|network|unavailable|backend|internal error|50[0234]|deadline|RESOURCE_EXHAUSTED|unexpected|Sheet badal gayi/i.test(String(msg || ''));
+}
+function enqueueApprove(job) { APPROVE_Q.push(job); saveApproveQ(); pumpApproveQ(); }
+async function pumpApproveQ() {
+  if (APPROVE_RUNNING) return;
+  if (typeof STATE === 'undefined' || !STATE.user) return;
+  APPROVE_RUNNING = true;
+  try {
+    while (APPROVE_Q.length) {
+      const job = APPROVE_Q.find(j => !j.wait || j.wait <= Date.now());
+      if (!job) break;                                   // sab jobs backoff mein — baad mein phir
+      const out = await runApproveJob(job);
+      if (out === 'retry') {
+        job.tries = (job.tries || 0) + 1;
+        job.wait = Date.now() + Math.min(30000, 2000 * Math.pow(2, Math.min(job.tries, 4)));
+        saveApproveQ(); refreshSyncTags();
+        continue;
+      }
+      const i = APPROVE_Q.indexOf(job); if (i >= 0) APPROVE_Q.splice(i, 1);
+      saveApproveQ(); refreshSyncTags();
+    }
+  } finally { APPROVE_RUNNING = false; }
+}
+async function runApproveJob(job) {
+  let r;
+  try {
+    r = await api('approveDemands', { items: job.items, approvedBy: STATE.user.name, role: STATE.user.permission, _rid: job.id });
+  } catch (e) {
+    if (e && e.auth) return 'retry';                                   // dobara login → queue khud chalegi
+    if (e && e.server && !e.retry) { approveJobFailed(job, e.message); return 'failed'; }   // server ne pakka mana kiya
+    return 'retry';                                                    // net / timeout / busy
+  }
+  const x = (r && r.results || [])[0];
+  if (!x) { job.id = newRid(); return 'retry'; }
+  if (x.ok) { approveJobDone(job, x); return 'done'; }
+  if (isTransientApproveError(x.error)) { job.id = newRid(); return 'retry'; }     // server ne jawab diya par kaam adhura — naye id se dobara
+  approveJobFailed(job, x.error); return 'failed';
+}
+function approveJobDone(job, x) {
+  const o = APPROVED_OVERLAY[job.row]; if (o) { o.hold = false; o.at = Date.now(); }
+  if (x.product) applyServerProduct(x.product);
+  if (x.warning) toast(x.warning, 'error');
+  invalidateApiCache();
+  if (STATE.page === 'demand' && !userBusy()) rerenderCurrent();
+}
+function approveJobFailed(job, msg) {
+  delete APPROVED_OVERLAY[job.row];
+  const m = String(msg || '').match(/pehle hi (Approved|Rejected|Cancelled)/);
+  if (m && m[1] === 'Approved') { invalidateApiCache(); if (STATE.page === 'demand' && !userBusy()) rerenderCurrent(); return; }
+  const dd = localMarkDemand(job.row, m
+    ? { Status: m[1] }
+    : { Status: 'Pending', 'Approved Qty': '', 'Approved By': '', 'Approved At': '', Source: '', 'Market Qty': '', 'Market Rate': '', 'Market Amount': '', ...(job.unitChanged ? { Unit: job.prevUnit } : {}) });
+  if (!m) {
+    if (dd && !job.isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -job.nativeA, [PROD_FIELD.PURCHASE]: -job.nativeM });
+    LAST_PENDING_DEMAND_COUNT = (LAST_PENDING_DEMAND_COUNT || 0) + 1; setDemandNavBadge(LAST_PENDING_DEMAND_COUNT);
+  }
+  invalidateApiCache();
+  if (STATE.page === 'demand') renderDemand();
+  showApproveFail(job, msg);
+}
+function showApproveFail(job, msg) {
+  APPROVE_FAILS.push({ item: job.item, qty: (job.items[0] || {}).approvedQty, msg });
+  const list = APPROVE_FAILS.map(f => `<div style="padding:8px 0;border-bottom:1px solid var(--line);"><b>${escHtml(f.item)}</b> (${escHtml(String(f.qty))})<div style="color:var(--red);font-size:12.5px;margin-top:2px;">${escHtml(f.msg)}</div></div>`).join('');
+  document.getElementById('modalMount').innerHTML = `<div class="modal-bg"><div class="modal">
+    <h3 style="font-size:16px;margin:0 0 4px;color:var(--red);">⚠️ Ye demand approve NAHI hui</h3>
+    <p style="color:var(--ink-soft);font-size:12.5px;margin:0 0 8px;">Neeche di wajah ki wajah se server ne approve nahi kiya. Ye demand wapas <b>Pending</b> list mein hai — theek karke dobara approve karo.</p>
+    ${list}
+    <button class="btn btn-primary w-full mt-2" onclick="dismissApproveFail()">Theek hai</button></div></div>`;
+}
+function dismissApproveFail() { APPROVE_FAILS = []; closeModal(); }
+loadApproveQ();
+setInterval(pumpApproveQ, 4000);
+window.addEventListener('online', pumpApproveQ);
 
 /* ================================================================
    TOASTS & CONFIRM
@@ -1991,8 +2096,26 @@ function marketBoxHtml(d) {
       <input id="dmMkRate${r}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="₹ rate / unit" oninput="syncMkRate(${r},'rate')" style="width:92px;${inp}">
       <input id="dmMkAmt${r}" type="number" min="0" step="any" inputmode="decimal" class="input" placeholder="₹ kul amount" oninput="syncMkRate(${r},'amt')" style="width:100px;${inp}">
     </div>
+    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;">
+      <button type="button" onclick="mkSetNone(${r})" style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:8px;border:1.5px solid #D1D5DB;background:#fff;color:var(--ink);cursor:pointer;">❌ Bahar se nahi aaya (sab godown se)</button>
+      <button type="button" onclick="mkAuto(${r})" style="font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:8px;border:1.5px solid #F6D99A;background:#FFF7E0;color:#92400E;cursor:pointer;">🔄 Auto split</button>
+    </div>
     <div id="dmMkHint${r}" style="font-size:10.5px;margin-top:3px;font-weight:600;line-height:1.35;"></div>
   </div>`;
+}
+// "Bahar se nahi aaya" — qty 0 set karo (sab godown se jayega), approve phir bhi ho sakta hai
+function mkSetNone(row) {
+  const mq = document.getElementById('dmMkQty' + row); if (!mq) return;
+  mq.value = '0'; mq.dataset.touched = '1';
+  const r = document.getElementById('dmMkRate' + row), a = document.getElementById('dmMkAmt' + row);
+  if (r) r.value = ''; if (a) a.value = '';
+  mkRefresh(row);
+}
+// Auto split — godown ka jitna stock hai utna godown se, baaki bahar se (qty khud nikal aayegi)
+function mkAuto(row) {
+  const mq = document.getElementById('dmMkQty' + row); if (!mq) return;
+  delete mq.dataset.touched; mq.value = '';
+  mkRefresh(row);
 }
 function syncMkRate(row, src) {
   const q = Number((document.getElementById('dmMkQty' + row) || {}).value) || 0;
@@ -2001,7 +2124,9 @@ function syncMkRate(row, src) {
   if (src === 'amt') { if (q > 0 && Number(a.value) > 0) r.value = Math.round(Number(a.value) / q * 100) / 100; }
   else if (Number(r.value) > 0) a.value = Math.round(Number(r.value) * q * 100) / 100;
 }
-// Approve qty / unit badalne par: godown mein kitna kam hai, kitna bahar se lana hai, approve ke baad stock kitna bachega
+// Approve qty / unit badalne par: godown se kitna jayega, bahar se kitna lana hai, approve ke baad stock kitna bachega
+// Split rule: godown se sirf utna jo godown mein sach mein hai (minus stock = 0 maano), baaki bahar se.
+// Bahar se qty kabhi approve qty se zyada auto-fill nahi hoti. Bahar se 0 ho to bhi approve ho sakta hai.
 function mkRefresh(row) {
   row = Number(row);
   const mq = document.getElementById('dmMkQty' + row); if (!mq) return;
@@ -2014,20 +2139,31 @@ function mkRefresh(row) {
   const f = unitFactorOf(pr, unit) || 1;
   const cur = Number(pr[PROD_FIELD.CURRENT]) || 0;
   const needN = toNativeQty(pr, qty, unit);
-  const shortU = Math.round(Math.max(0, needN - cur) / f * 1000) / 1000;
+  const availN = Math.max(0, cur);                                   // minus stock mein godown se kuch nahi milta
+  const availU = Math.round(availN / f * 1000) / 1000;               // godown ka asli stock (approve unit mein)
+  const shortU = Math.min(qty, Math.round(Math.max(0, needN - availN) / f * 1000) / 1000);   // bahar se lana padega
   if (mq.dataset.touched !== '1') mq.value = shortU > 0 ? shortU : '';
   const uEl = document.getElementById('dmMkUnit' + row); if (uEl) uEl.textContent = unit;
   const mk = Number(mq.value) || 0;
   const mkN = toNativeQty(pr, mk, unit);
-  const after = Math.round((cur + mkN - needN) * 1000) / 1000;
+  const after = Math.round((cur + mkN - needN) * 1000) / 1000;      // approve ke baad godown stock (native unit)
+  const godownU = Math.round(Math.max(0, qty - mk) * 1000) / 1000;   // godown se jaane wali qty
   const hint = document.getElementById('dmMkHint' + row);
   if (!hint) return;
+  const pu = escHtml(pr['Unit']), eu = escHtml(unit);
   let html, col = 'var(--ink-soft)';
   if (qty <= 0) html = 'Approve qty daalo';
   else if (mk > qty) { col = 'var(--red)'; html = 'Bahar se qty approve qty se zyada nahi ho sakti'; }
-  else if (shortU > 0 && mk <= 0) { col = 'var(--red)'; html = `⚠️ Godown mein ${stockPackSummary(pr).text} hai — ${shortU} ${escHtml(unit)} kam. Bahar se laaye ho to qty + rate daalo, warna stock minus ho jayega.`; }
-  else if (mk > 0) { col = '#92400E'; html = `🛍️ ${mk} ${escHtml(unit)} bahar se + ${Math.round((qty - mk) * 1000) / 1000} ${escHtml(unit)} godown se → approve ke baad godown stock ${after} ${escHtml(pr['Unit'])}. Rate ya kul amount zaroori.`; }
-  else { col = 'var(--green)'; html = '✔ Godown stock kaafi hai — bahar se kuch nahi'; }
+  else if (mk > 0) {
+    col = '#92400E';
+    html = `🛍️ ${mk} ${eu} bahar se + ${godownU} ${eu} godown se (godown mein ${availU} ${eu} hai) → approve ke baad godown stock ${after} ${pu}. Bahar se wale ka rate ya kul amount zaroori.`;
+    if (godownU > availU + 1e-9) { col = 'var(--red)'; html += ` ⚠️ Godown se ${Math.round((godownU - availU) * 1000) / 1000} ${eu} aur kam pad raha hai — stock minus ho jayega (phir bhi approve ho sakta hai).`; }
+  }
+  else if (shortU > 0) {
+    col = '#B45309';
+    html = `⚠️ Bahar se kuch nahi — poori ${qty} ${eu} godown se jayegi. Godown mein ${availU} ${eu} hi hai (${cur < 0 ? 'stock pehle se minus' : shortU + ' ' + eu + ' kam'}), approve ke baad stock ${after} ${pu} ho jayega. Approve phir bhi ho sakta hai; bahar se laaye ho to qty + rate daalo.`;
+  }
+  else { col = 'var(--green)'; html = '✔ Godown stock kaafi hai — poori qty godown se, bahar se kuch nahi'; }
   hint.style.color = col; hint.innerHTML = html;
 }
 function rateLine(d) {
@@ -2585,7 +2721,7 @@ function demandRowHtml(d, canApprove, canWrite) {
   <td>${d['Raised By']}</td>
   <td>${apprCell}</td>
   <td style="max-width:180px;white-space:normal;color:var(--ink-soft);font-size:12.5px;">${d['Notes'] || '—'}</td><td>${feedbackCellHtml(d)}</td><td>${new Date(d['Timestamp']).toLocaleString([], {dateStyle:'short', timeStyle:'short'})}</td>
-  <td><span class="pill ${pillClass}">${status}</span></td>
+  <td><span class="pill ${pillClass}">${status}</span>${syncTagHtml(d._row)}</td>
   ${actionCell}
 </tr>`;
 }
@@ -2756,36 +2892,23 @@ async function approveDemandRow(row, skipShortCheck) {
   // immediately visible to Supervisor/Admin, no separate step needed.
   const remarksEl = document.getElementById('dmRemarks' + row);
   const remarks = remarksEl ? remarksEl.value.trim() : '';
-  const items = [{ row, approvedQty, ...(unitOverride ? { unit: unitOverride } : {}), ...(remarks ? { feedback: remarks } : {}), ...(isDailyMarket ? { rate, amount } : {}), ...(mkQty > 0 ? { marketQty: mkQty, marketRate: mkRate, marketAmount: mkAmt } : {}) }];
+  const items = [{ row, demandId: d0['Demand ID'] || '', approvedQty, ...(unitOverride ? { unit: unitOverride } : {}), ...(remarks ? { feedback: remarks } : {}), ...(isDailyMarket ? { rate, amount } : {}), ...(mkQty > 0 ? { marketQty: mkQty, marketRate: mkRate, marketAmount: mkAmt } : {}) }];
+  const prevUnit = d0['Unit'];                      // local change se PEHLE ka unit (failure par wapas karne ke liye)
   const d = localMarkDemand(row, { Status: 'Approved', ...mkPatch, ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': new Date().toISOString(), 'Approved By': STATE.user.name + ' (' + STATE.user.permission + ')', ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': new Date().toISOString() } : {}) });
-  const _un = unitOverride || d0['Unit'];
+  const _un = unitOverride || prevUnit;
   const nativeA = pr ? toNativeQty(pr, approvedQty, _un) : approvedQty;
   const nativeM = pr ? toNativeQty(pr, mkQty, _un) : mkQty;
   if (d && !isDailyMarket) localAdjustProduct(d['Item Name'], { [PROD_FIELD.APPROVED]: nativeA, [PROD_FIELD.PURCHASE]: nativeM });
-  if (d) APPROVED_OVERLAY[row] = { item: normNameKey(d['Item Name']), at: Date.now(), patch: { Status: 'Approved', ...mkPatch, ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': d['Approved At'], 'Approved By': d['Approved By'], ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': d['Feedback At'] } : {}) } };
-  renderDemand();                                   // instant -> row is green
+  let ovPatch = { Status: 'Approved' };
+  if (d) {
+    ovPatch = { Status: 'Approved', ...mkPatch, ...(isDailyMarket ? { Rate: rate, Amount: amount } : {}), 'Approved Qty': approvedQty, 'Approved At': d['Approved At'], 'Approved By': d['Approved By'], ...(unitOverride ? { Unit: unitOverride } : {}), ...(remarks ? { Feedback: remarks, 'Feedback At': d['Feedback At'] } : {}) };
+    APPROVED_OVERLAY[row] = { item: normNameKey(d['Item Name']), at: Date.now(), hold: true, patch: ovPatch };   // server confirm hone tak Pending kabhi nahi dikhega
+  }
+  // Job pehle phone mein SAVE (reload / net band hone par bhi bachi rahe), phir queue server ko bhejti hai
+  enqueueApprove({ id: newRid(), row, demandId: d0['Demand ID'] || '', item: d0['Item Name'], isDailyMarket: !!isDailyMarket, nativeA, nativeM, prevUnit, unitChanged: !!unitOverride, items, patch: ovPatch, at: Date.now(), tries: 0, wait: 0 });
+  renderDemand();                                   // instant -> row is green (with "save ho raha hai" tag)
   LAST_PENDING_DEMAND_COUNT = Math.max(0, (LAST_PENDING_DEMAND_COUNT || 1) - 1); setDemandNavBadge(LAST_PENDING_DEMAND_COUNT);
   toast('Demand approve ho gayi ✔');
-  try {
-    const r = await api('approveDemands', { items, approvedBy: STATE.user.name, role: STATE.user.permission });
-    const failed = (r.results || []).filter(x => !x.ok);
-    if (failed.length) {
-      delete APPROVED_OVERLAY[row];
-      const dd = localMarkDemand(row, { Status: 'Pending', 'Approved Qty': '', ...(unitOverride ? { Unit: d0['Unit'] } : {}) });
-      if (dd && !isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -nativeA, [PROD_FIELD.PURCHASE]: -nativeM });
-      toast(failed[0].error, 'error');
-    } else {
-      (r.results || []).forEach(x => { if (x.product) applyServerProduct(x.product); });
-      const warned = (r.results || []).find(x => x.warning);
-      if (warned) toast(warned.warning, 'error');
-    }
-    invalidateApiCache(); rerenderCurrent();
-  } catch (e) {
-    delete APPROVED_OVERLAY[row];
-    const dd = localMarkDemand(row, { Status: 'Pending', 'Approved Qty': '', ...(unitOverride ? { Unit: d0['Unit'] } : {}) });
-    if (dd && !isDailyMarket) localAdjustProduct(dd['Item Name'], { [PROD_FIELD.APPROVED]: -nativeA, [PROD_FIELD.PURCHASE]: -nativeM });
-    toast(e.message + ' — demand wapas list mein aa gayi', 'error'); invalidateApiCache(); renderDemand();
-  }
 }
 // Only the person who raised a demand can edit/delete it, and only within
 // 1 hour, and only while it's still Pending — once Supervisor approves
