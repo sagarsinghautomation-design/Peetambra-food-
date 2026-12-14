@@ -671,7 +671,7 @@ async function readManualPurchases() {
   return objs.filter(r => String(r["PO ID"]).indexOf("MPO-") === 0).slice(-3000).reverse();
 }
 async function readAttendance() {
-  const rows = await readRange(S.ATTENDANCE, "A1:R", "FORMATTED_VALUE");
+  const rows = await readRange(S.ATTENDANCE, "A1:ZZ", "FORMATTED_VALUE");   // 🆕 A:R ke baad "Absent Mark…" columns bhi
   if (rows.length < 2) return [];
   const headers = rows[0].map(h => String(h).trim());
   const out = [];
@@ -802,6 +802,8 @@ const WRITE_ROLES = {
   decideExpense: ["Admin", "Hero"], markExpensePaid: ["Admin", "Hero"], reopenExpenseReceipt: ["Admin", "Hero"],
   // 🆕 Attendance correction — request sirf Cashier, approve sirf Hero
   addAttFix: ["Cashier"], decideAttFix: ["Hero"],
+  // 🆕 Admin absent — kisi bhi staff ka poora din ya double shift mein se 1 shift absent
+  markAbsent: ["Admin", "Hero", "SuperAdmin"],
 };
 // =================== 🔐 LOGIN TOKEN (har request par pehchaan) ===================
 // Login par server ek signed token deta hai — app use phone mein rakhta hai aur har request ke saath bhejta hai.
@@ -905,7 +907,8 @@ async function buildDashboardStats() {
   const staff = await cached("staff", readStaff);
   const istNow = new Date(Date.now() + 5.5 * 3600000);
   const today = istNow.toISOString().slice(0, 10);
-  const presentIds = new Set(attendance.filter(a => String(a.Date || "").slice(0, 10) === today && a["IN Time"]).map(a => a["User ID"]));
+  const isPresentRow = (a) => a["IN Time"] && String(a["Absent Mark"] || "").trim() !== "Full Day";   // 🆕 admin ka Full Day absent = present nahi
+  const presentIds = new Set(attendance.filter(a => String(a.Date || "").slice(0, 10) === today && isPresentRow(a)).map(a => a["User ID"]));
   const totalStaff = staff.filter(s => !["Admin", "SuperAdmin", "Hero", "Viewer"].includes(String(s.Permission || "").trim())).length;
   const health = { healthy: 0, low: 0, overstock: 0 };
   const categoryStock = {};
@@ -919,7 +922,7 @@ async function buildDashboardStats() {
   for (let i = 6; i >= 0; i--) {
     const d = new Date(istNow); d.setDate(d.getDate() - i);
     const key = d.toISOString().slice(0, 10);
-    const ids = new Set(attendance.filter(a => String(a.Date || "").slice(0, 10) === key && a["IN Time"]).map(a => a["User ID"]));
+    const ids = new Set(attendance.filter(a => String(a.Date || "").slice(0, 10) === key && isPresentRow(a)).map(a => a["User ID"]));
     trend.push({ date: key, present: ids.size });
   }
   const poStatus = { Pending: 0, Ordered: 0, Received: 0, Cancelled: 0 };
@@ -2129,6 +2132,79 @@ async function handleDecideAttFix(p) {
   });
 }
 
+// =================== 🆕 ADMIN ABSENT (poora din / double shift mein se 1 shift) ===================
+// Admin / Hero / SuperAdmin kisi bhi staff ke kisi bhi din (jis din IN punch hua ho) par absent laga sakte hain:
+//   "Full Day" → wo din Absent gina jayega (present nahi, 0 shift, 0 ghante)
+//   "1 Shift"  → sirf DOUBLE shift wale din (IN→OUT ≥ 12 ghante, jaise 15-16h) — 2 mein se 1 shift kati,
+//                din Present rahega par 1 shift aur aadhe ghante hi gine jayenge.
+// Asli IN/OUT time, photo, Late/On Time kuch nahi badalta — sirf alag columns mein mark lagta hai
+// ("Absent Mark", "Absent Reason", "Absent By", "Absent At"), isliye 3 AM wala auto-Leave job bhi isse nahi takrata.
+// Galti hui to "clear" se mark hat jata hai.
+const SHIFT_STD_HOURS = 8;            // ek normal shift
+const DOUBLE_SHIFT_MIN_HOURS = 12;    // isse zyada = double shift (8h single, 15-16h double — beech ka point 12)
+const ABSENT_HDR = ["Absent Mark", "Absent Reason", "Absent By", "Absent At"];
+function attHours(inIso, outIso) {
+  const a = parseIST(inIso), b0 = parseIST(outIso);
+  if (isNaN(a) || isNaN(b0)) return 0;
+  let b = b0; if (b <= a) b += 86400000;   // OUT aadhi raat ke baad (agle din)
+  return Math.round((b - a) / 360000) / 10;
+}
+function shiftsWorked(hasIn, hasOut, hours) {
+  if (!hasIn) return 0;
+  if (!hasOut) return 1;
+  return hours >= DOUBLE_SHIFT_MIN_HOURS ? 2 : 1;
+}
+async function handleMarkAbsent(p) {
+  await requireRole(p, ["Admin", "Hero", "SuperAdmin"], "Absent lagana");
+  const me = await staffOf(p);
+  const mode = ["full", "shift", "clear"].includes(p.mode) ? p.mode : "";
+  if (!mode) throw new Error("Chuno: Poora din absent / 1 shift absent / absent hatao");
+  const dateISO = normalizeDate(p.dateISO);
+  if (!dateISO) throw new Error("Date chuno");
+  if (dateISO > businessDateKey(new Date())) throw new Error("Aage ki date par absent nahi lag sakta");
+  const staff = await cached("staff", readStaff);
+  const st = staff.find(s => normH(s.User) === normH(p.userId));
+  if (!st) throw new Error("Staff nahi mila — list se chuno");
+  if (ATTFIX_NO_ATT.includes(String(st.Permission || "").trim())) throw new Error("Is ID ki attendance nahi lagti");
+  const reason = String(p.reason || "").trim().slice(0, 300);
+  if (mode !== "clear" && !reason) throw new Error("Wajah likho (staff ko bhi dikhegi)");
+
+  return withLock("att:" + normH(st.User) + ":" + dateISO, async () => {
+    cache.del("attendance");
+    const att = await cached("attendance", readAttendance);
+    const r = att.find(x => normH(x["User ID"]) === normH(st.User) && normalizeDate(x.Date) === dateISO);
+    if (!r || !r["IN Time"]) throw new Error(`${st.Name} ka ${dateISO} ko IN punch hi nahi hai — ye din pehle se Leave gina ja raha hai, absent lagane ki zaroorat nahi.`);
+    // row sahi hai ya nahi — sheet se dobara pakka karo (galat insaan par kabhi na lage)
+    const chk = await readRowByHeaders(S.ATTENDANCE, r._row, ["User ID", "Date"]);
+    if (normH(chk["User ID"]) !== normH(st.User) || normalizeDate(chk.Date) !== dateISO) throw new Error("Sheet badal gayi hai — page refresh karke dobara try karo.");
+
+    const cur = String(r["Absent Mark"] || "").trim();
+    const hasOut = !!r["OUT Time"];
+    const hours = hasOut ? attHours(r["IN Time"], r["OUT Time"]) : 0;
+    const worked = shiftsWorked(true, hasOut, hours);
+    const who = whoLabel(me ? me.Name : "", me ? me.Permission : "");
+    const now = toISTISO(new Date());
+    let upd;
+    if (mode === "clear") {
+      if (!cur) throw new Error("Is din koi absent laga hi nahi hai");
+      upd = { "Absent Mark": "", "Absent Reason": sheetTxt("Hataya: " + (reason || "-") + " (pehle: " + cur + ", " + String(r["Absent Reason"] || "").replace(/^'/, "") + ")"), "Absent By": who, "Absent At": now };
+    } else {
+      const val = mode === "full" ? "Full Day" : "1 Shift";
+      if (mode === "shift") {
+        if (!hasOut) throw new Error("OUT punch abhi nahi hua — double shift ka pata OUT ke baad chalega. Abhi chaho to 'Poora din absent' lagao, ya pehle OUT time sahi karo.");
+        if (worked < 2) throw new Error(`${st.Name} ne is din sirf ${hours}h kaam kiya — ye single shift hai (double = ${DOUBLE_SHIFT_MIN_HOURS}h+). Single shift mein 1 shift absent = poora din absent, wahi chuno.`);
+      }
+      if (cur === val) throw new Error("Ye absent pehle se laga hua hai");
+      upd = { "Absent Mark": val, "Absent Reason": sheetTxt(reason), "Absent By": who, "Absent At": now };
+    }
+    await writeByHeaders(S.ATTENDANCE, r._row, upd);
+    invalidate("attendance", "dash");
+    const mark = upd["Absent Mark"];
+    const credit = mark === "Full Day" ? 0 : (mark === "1 Shift" ? Math.max(0, worked - 1) : worked);
+    return { row: r._row, userId: st.User, name: st.Name, dateISO, mark, hours, workedShifts: worked, creditShifts: credit };
+  });
+}
+
 // =================== 🆕 NAYA ITEM REQUEST (Cashier / Supervisor → Hero approve) ===================
 // List mein item nahi hai to staff "Item Requests" sheet mein request bhejta hai.
 // Hero galti sudhaar ke approve karta hai → item Product Master mein banta hai,
@@ -2616,6 +2692,7 @@ async function dispatchAction(action, payload) {
   else if (action === "getAttFix") data = await handleGetAttFix(payload);
   else if (action === "addAttFix") data = await handleAddAttFix(payload);
   else if (action === "decideAttFix") data = await handleDecideAttFix(payload);
+  else if (action === "markAbsent") data = await handleMarkAbsent(payload);
   else if (action === "addExpense") data = await handleAddExpense(payload);
   else if (action === "decideExpense") data = await handleDecideExpense(payload);
   else if (action === "markExpensePaid") data = await handleMarkExpensePaid(payload);
