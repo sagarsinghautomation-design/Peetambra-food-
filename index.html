@@ -1251,8 +1251,8 @@ async function renderMyDashboard() {
   const thisMonthSessions = sessions.filter(s => s.dateObj.getMonth()===now.getMonth() && s.dateObj.getFullYear()===now.getFullYear());
   // Stats stay based on REAL rows only — a synthetic Leave day was never
   // "present", so it must not count toward Days Present/Hours/Late.
-  const daysPresent = thisMonthSessions.filter(s => s.inTime).length;
-  const totalHours = Math.round(thisMonthSessions.reduce((sum,s) => sum + (s.hours||0), 0) * 10) / 10;
+  const daysPresent = thisMonthSessions.filter(isPresentDay).length;   // 🆕 admin ka Full Day absent present nahi
+  const totalHours = Math.round(thisMonthSessions.reduce((sum,s) => sum + (s.creditHours||0), 0) * 10) / 10;
   const lateCount = thisMonthSessions.filter(s => s.inStatus === 'Late').length;
   const todaySession = sessions.find(s => localDateKey(s.dateObj) === currentBusinessDayKey());
   const todayStatus = !todaySession ? 'Not marked yet' : !todaySession.outTime ? `Clocked in ${formatTimeWithDate(todaySession.inTime)}` : `${todaySession.hours}h completed`;
@@ -1266,8 +1266,9 @@ async function renderMyDashboard() {
   const monthStart = new Date(selY, selM - 1, 1);
   const monthEnd = isCurSel ? now : new Date(selY, selM, 0);
   const displaySessions = fillLeaveDays(selSessions, monthStart, monthEnd, STATE.user);
-  const selPresent = selSessions.filter(s => s.inTime).length;
-  const selHours = Math.round(selSessions.reduce((sum, s) => sum + (s.hours || 0), 0) * 10) / 10;
+  const selPresent = selSessions.filter(isPresentDay).length;
+  const selHours = Math.round(selSessions.reduce((sum, s) => sum + (s.creditHours || 0), 0) * 10) / 10;
+  const selAbsent = selSessions.filter(isFullAbsent).length, selHalf = selSessions.filter(s => s.absentMark && !isFullAbsent(s)).length;
   const selLate = selSessions.filter(s => s.inStatus === 'Late').length;
   const selLeave = displaySessions.filter(s => s.synthetic || s.dayStatus === 'Leave').length;
   const monthSelectHtml = `<select class="input" style="width:auto;padding:7px 10px;font-size:13px;font-weight:600;" onchange="setMyAttMonth(this.value)">${attMonthKeys(sessions, selKey).map(k => `<option value="${k}" ${k === selKey ? 'selected' : ''}>${monthLabelOf(k)}${k === curKey ? ' (is mahine)' : ''}</option>`).join('')}</select>`;
@@ -1277,7 +1278,7 @@ async function renderMyDashboard() {
   ${greetingStripHtml()}
   <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
     ${statCard('Days Present', daysPresent, 'this month', '🟢', 'attendance')}
-    ${statCard('Hours Worked', totalHours + 'h', 'this month (actual)', '⏱️', 'attendance')}
+    ${statCard('Hours Worked', totalHours + 'h', 'this month (gine gaye)', '⏱️', 'attendance')}
     ${statCard('Late Days', lateCount, 'this month', '⚠️', 'attendance')}
     ${statCard("Today's Status", todayStatus, 'Shift (ref): ' + STATE.user.shift, '📍', 'attendance')}
     ${seesDemands ? statCard('Pending Demands', pendingDemandCount, isSupervisor ? 'approve karni hain' : 'approval baaki', '📝', 'demand') : ''}
@@ -1290,7 +1291,7 @@ async function renderMyDashboard() {
       <div class="flex items-center gap-2"><span style="font-size:12px;color:var(--ink-soft);font-weight:600;">📅 Mahina:</span>${monthSelectHtml}</div>
     </div>
     <p style="color:var(--ink-soft);font-size:12.5px;margin:0 0 6px;">${monthLabelOf(selKey)}, day by day — hours are your actual IN → OUT time; any day with no punch at all shows as Leave.</p>
-    <p style="font-size:12.5px;margin:0 0 12px;font-weight:600;">Present <span style="color:var(--green);">${selPresent} din</span> · <span style="color:var(--orange-dark);">${selHours}h</span> · Late ${selLate} · Leave ${selLeave}</p>
+    <p style="font-size:12.5px;margin:0 0 12px;font-weight:600;">Present <span style="color:var(--green);">${selPresent} din</span> · <span style="color:var(--orange-dark);">${selHours}h</span> · Late ${selLate} · Leave ${selLeave}${selAbsent ? ` · <span style="color:#b91c1c;">Absent ${selAbsent}</span>` : ''}${selHalf ? ` · <span style="color:#92400e;">½ shift kati ${selHalf}</span>` : ''}</p>
     <div id="myAttTable" class="overflow-x-auto">${displaySessions.length ? `<table><thead><tr><th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th><th>IN Photo</th><th>OUT Photo</th><th>Location</th></tr></thead>
     <tbody>${displaySessions.map(s => {
       if (s.synthetic) {
@@ -1300,8 +1301,8 @@ async function renderMyDashboard() {
       return `<tr><td>${s.dateObj.toLocaleDateString()}</td>
       <td>${s.inTime ? formatTimeWithDate(s.inTime) : '—'}${s.inModifiedNote ? `<div style="font-size:10px;color:var(--orange-dark);font-weight:600;margin-top:2px;">✏️ IN time modified by admin</div>` : ''}</td>
             <td>${s.outTime ? formatTimeWithDate(s.outTime) : '—'}${s.outModifiedNote ? `<div style="font-size:10px;color:var(--orange-dark);font-weight:600;margin-top:2px;">✏️ OUT time modified by admin</div>` : ''}</td>
-      <td>${s.complete ? s.hours+'h' : '—'}</td>
-      <td><span class="pill ${pill}">${s.inStatus||'—'}</span>${dayStatusBadge(s.dayStatus)}</td>
+      <td>${hoursCellHtml(s)}</td>
+      <td><span class="pill ${pill}">${s.inStatus||'—'}</span>${dayStatusBadge(s.dayStatus)}${absentBadge(s)}${absentNoteHtml(s)}</td>
       <td>${photoThumb(s.inPhoto)}</td>
       <td>${photoThumb(s.outPhoto)}</td><td>${mapLinks(s)}</td></tr>`; }).join('')}</tbody></table>`
       : `<p style="color:var(--ink-soft);font-size:13.5px;">${isCurSel ? 'No attendance marked yet.' : 'Is mahine ki koi attendance nahi mili.'}</p>`}</div>
@@ -1428,9 +1429,58 @@ function pairAttendance(rows) {
       inModifiedNote: isModifiedNote(r['IN Photo URL']), outModifiedNote: isModifiedNote(r['OUT Photo URL']),
       hours: Math.round(hours * 10) / 10, complete,
       dayStatus: r['Day Status'] || null,
+      ...absentInfo(r, inTime, complete, Math.round(hours * 10) / 10),
     };
   }).sort((a, b) => b.dateObj - a.dateObj || (b.inTime || 0) - (a.inTime || 0));
 }
+// 🆕 ADMIN ABSENT — Admin / Hero / SuperAdmin kisi bhi din par absent laga sakte hain.
+//   "Full Day" → din Absent (present nahi, 0 shift, 0 ghante)
+//   "1 Shift"  → sirf double shift (IN→OUT ≥ 12h, jaise 15-16h) wale din: 2 mein se 1 shift kati,
+//                din Present rahega, 1 shift aur aadhe ghante gine jayenge (16h → 8h, 15h → 7.5h).
+// Asli IN/OUT time kabhi nahi badalta — "hours" = asli, "creditHours" = report/payment wale ghante.
+// server.js ke SHIFT_STD_HOURS / DOUBLE_SHIFT_MIN_HOURS se same rakhna.
+const SHIFT_STD_HOURS = 8, DOUBLE_SHIFT_MIN_HOURS = 12;
+const ABSENT_ROLES = ['Admin', 'Hero', 'SuperAdmin'];
+function canMarkAbsent() { return !!(STATE.user && ABSENT_ROLES.includes(STATE.user.permission)); }
+function absentInfo(r, inTime, complete, hours) {
+  const mark = String(r['Absent Mark'] || '').trim();
+  const workedShifts = !inTime ? 0 : (!complete ? 1 : (hours >= DOUBLE_SHIFT_MIN_HOURS ? 2 : 1));
+  let creditShifts = workedShifts, creditHours = complete ? hours : 0, absentMismatch = false;
+  if (mark === 'Full Day') { creditShifts = 0; creditHours = 0; }
+  else if (mark === '1 Shift') {
+    if (workedShifts >= 2) { creditShifts = workedShifts - 1; creditHours = Math.round(hours * creditShifts / workedShifts * 10) / 10; }
+    else { creditShifts = 0; creditHours = 0; absentMismatch = true; }   // baad mein IN/OUT badla aur ab single shift bachi
+  }
+  return {
+    absentMark: mark || null, absentReason: mark ? String(r['Absent Reason'] || '').replace(/^'/, '') : '',
+    absentBy: mark ? String(r['Absent By'] || '') : '', absentAt: mark ? (r['Absent At'] || '') : '',
+    workedShifts, creditShifts, creditHours, absentMismatch,
+  };
+}
+function isFullAbsent(s) { return !!s && (s.absentMark === 'Full Day' || (s.absentMark === '1 Shift' && s.absentMismatch)); }
+function isPresentDay(s) { return !!(s && s.inTime && !isFullAbsent(s)); }
+function shiftLabel(s) { return !s || !s.workedShifts ? '' : (s.workedShifts >= 2 ? 'Double shift' : 'Single shift'); }
+// Status cell ke saath dikhne wala badge
+function absentBadge(s) {
+  if (!s || !s.absentMark) return '';
+  const tip = escHtml(`${s.absentReason || ''}${s.absentBy ? ' — ' + s.absentBy : ''}`);
+  if (isFullAbsent(s)) return ` <span class="pill" title="${tip}" style="background:#7f1d1d;color:#fff;">🚫 Absent${s.absentMismatch ? ' (⚠️ check: ab single shift)' : ' (Admin)'}</span>`;
+  return ` <span class="pill" title="${tip}" style="background:#fde68a;color:#92400e;">½ 1 shift absent</span>`;
+}
+function absentNoteHtml(s) {
+  if (!s || !s.absentMark) return '';
+  return `<div style="font-size:10.5px;color:#b91c1c;font-weight:600;margin-top:3px;">🚫 ${isFullAbsent(s) ? 'Poora din absent' : '1 shift absent'}: ${escHtml(s.absentReason || '')}${s.absentBy ? ` <span style="color:var(--ink-soft);font-weight:500;">— ${escHtml(s.absentBy)}</span>` : ''}</div>`;
+}
+function hoursCellHtml(s) {
+  if (!s.complete) return '—';
+  if (s.absentMark && s.creditHours !== s.hours) return `<s style="color:var(--ink-soft);font-weight:500;">${s.hours}h</s> ${s.creditHours}h`;
+  return s.hours + 'h';
+}
+function absentBtnHtml(userId, dateKey) {
+  if (!canMarkAbsent()) return '';
+  return `<button class="btn btn-ghost" style="padding:3px 8px;font-size:11.5px;color:#b91c1c;" onclick="openAbsentModal('${escHtml(userId)}','${dateKey}')">🚫 Absent</button>`;
+}
+
 // A day auto-marked Leave (IN punched, OUT never followed by the 3 AM
 // cutoff) needs to be visibly distinct — shown as its own red pill,
 // separate from the normal IN-status (Late/On Time) pill.
@@ -1573,13 +1623,13 @@ function renderAttHistory(sessions) {
     return `<div class="py-2" style="border-bottom:1px solid var(--line);">
       <div class="flex justify-between items-center">
         <span style="font-weight:600;font-size:13.5px;">${s.dateObj.toLocaleDateString()}</span>
-        ${s.complete ? `<span class="pill pill-ok">${s.hours}h</span>` : `<span class="pill pill-warn">Ongoing</span>`}
+        <span>${s.complete ? `<span class="pill pill-ok">${s.absentMark && s.creditHours !== s.hours ? s.creditHours + 'h / ' + s.hours + 'h' : s.hours + 'h'}</span>` : `<span class="pill pill-warn">Ongoing</span>`}${absentBadge(s)}</span>
       </div>
       <div class="flex gap-3 mt-1" style="font-size:11.5px;">
         <span class="pill ${inPill}">IN ${s.inTime ? formatTimeWithDate(s.inTime) : '—'}</span>
         <span class="pill ${outPill}">OUT ${s.outTime ? formatTimeWithDate(s.outTime) : '—'}</span>
       </div>
-      ${(s.inModifiedNote || s.outModifiedNote) ? `<div style="font-size:10.5px;color:var(--orange-dark);font-weight:600;margin-top:4px;">✏️ ${s.inModifiedNote ? 'IN' : ''}${s.inModifiedNote && s.outModifiedNote ? ' & ' : ''}${s.outModifiedNote ? 'OUT' : ''} time modified by admin</div>` : ''}
+      ${(s.inModifiedNote || s.outModifiedNote) ? `<div style="font-size:10.5px;color:var(--orange-dark);font-weight:600;margin-top:4px;">✏️ ${s.inModifiedNote ? 'IN' : ''}${s.inModifiedNote && s.outModifiedNote ? ' & ' : ''}${s.outModifiedNote ? 'OUT' : ''} time modified by admin</div>` : ''}${absentNoteHtml(s)}
     </div>`;
   }).join('') + `</div>`;
 }
@@ -4704,7 +4754,7 @@ function renderReportsBody() {
 
   if (REPORT_STAFF !== 'all') {
     const person = REPORTS_DATA.staff.find(s => s['User']===REPORT_STAFF);
-    const totalHours = Math.round(allSessions.reduce((s,x)=>s+(x.hours||0),0)*10)/10;
+    const totalHours = Math.round(allSessions.reduce((s,x)=>s+(x.creditHours||0),0)*10)/10;
     const lateCount = allSessions.filter(s=>s.inStatus==='Late').length;
     // Fill every day in the selected range with Leave where there's no real
     // row at all — a day nobody marked attendance on is Leave, same as a
@@ -4712,7 +4762,7 @@ function renderReportsBody() {
     const displaySessions = fillLeaveDays(allSessions, from, to, { userId: REPORT_STAFF, name: person ? person['Name'] : '', designation: person ? person['Designation'] : '', shift: person ? person['Shift Timing'] : '' });
     body.innerHTML = `
     <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
-      ${statCard('Days Present', allSessions.filter(s=>s.inTime).length, rangeLabel, '🟢')}
+      ${statCard('Days Present', allSessions.filter(isPresentDay).length, rangeLabel + (allSessions.some(s=>s.absentMark) ? ' · 🚫 ' + allSessions.filter(isFullAbsent).length + ' absent' : ''), '🟢')}
       ${statCard('Total Hours', totalHours+'h', rangeLabel + ' (actual)', '⏱️')}
       ${statCard('Late Days', lateCount, rangeLabel, '⚠️')}
       ${statCard('Shift (reference)', person ? person['Shift Timing'] : '—', person ? person['Designation'] : '', '📍')}
@@ -4726,8 +4776,8 @@ function renderReportsBody() {
         <td style="font-weight:600;">${s.dateObj.toLocaleDateString()}</td>
         <td>${s.inTime ? formatTimeWithDate(s.inTime) : '—'}</td>
         <td>${s.outTime ? formatTimeWithDate(s.outTime) : '—'}</td>
-        <td style="font-weight:700;color:var(--orange-dark);">${s.complete ? s.hours+'h' : '—'}</td>
-        <td><span class="pill ${s.inStatus==='Late'?'pill-warn':s.inTime?'pill-ok':'pill-mute'}">${s.inStatus||'Not marked'}</span>${dayStatusBadge(s.dayStatus)}</td>
+        <td style="font-weight:700;color:var(--orange-dark);">${hoursCellHtml(s)}</td>
+        <td><span class="pill ${s.inStatus==='Late'?'pill-warn':s.inTime?'pill-ok':'pill-mute'}">${s.inStatus||'Not marked'}</span>${dayStatusBadge(s.dayStatus)}${absentBadge(s)}</td>
       </tr>`).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--ink-soft);padding:24px;">No attendance in this range.</td></tr>`}</tbody></table>
     </div>`;
     return;
@@ -4742,8 +4792,8 @@ function renderReportsBody() {
   });
   allSessions.forEach(s => {
     if (!byStaff[s.userId]) byStaff[s.userId] = { userId: s.userId, name: s.name, designation: s.designation, shift: s.shift, days: 0, hours: 0, late: 0, leaves: 0, lastDate: s.dateObj };
-    if (s.inTime) byStaff[s.userId].days += 1;
-    byStaff[s.userId].hours += s.hours || 0;
+    if (isPresentDay(s)) byStaff[s.userId].days += 1;
+    byStaff[s.userId].hours += s.creditHours || 0;
     if (s.inStatus === 'Late') byStaff[s.userId].late += 1;
     if (!byStaff[s.userId].lastDate || s.dateObj > byStaff[s.userId].lastDate) byStaff[s.userId].lastDate = s.dateObj;
   });
@@ -4796,8 +4846,8 @@ function renderReportsBody() {
       <td>${s.dateObj.toLocaleDateString()}</td>
       <td><span class="pill ${s.inStatus==='Late'?'pill-warn':s.inTime?'pill-ok':'pill-mute'}">${s.inTime ? formatTimeWithDate(s.inTime) : '—'}</span></td>
       <td><span class="pill ${(s.outStatus==='Early Leave'||s.outStatus==='Overtime')?'pill-warn':s.outTime?'pill-ok':'pill-mute'}">${s.outTime ? formatTimeWithDate(s.outTime) : '—'}</span></td>
-      <td style="font-weight:700;color:var(--orange-dark);">${s.complete ? s.hours+'h' : '—'}</td>
-      <td style="font-size:12px;">${s.inStatus||'—'}${s.outStatus ? (' / ' + s.outStatus) : ''}${dayStatusBadge(s.dayStatus)}</td>
+      <td style="font-weight:700;color:var(--orange-dark);">${hoursCellHtml(s)}</td>
+      <td style="font-size:12px;">${s.inStatus||'—'}${s.outStatus ? (' / ' + s.outStatus) : ''}${dayStatusBadge(s.dayStatus)}${absentBadge(s)}</td>
       <td>${mapsLink ? `<a href="${mapsLink}" target="_blank" style="color:var(--orange-dark);">View map</a>` : '—'}</td>
       <td>${photoThumb(s.inPhoto)}</td>
       <td>${photoThumb(s.outPhoto)}</td>
@@ -4876,21 +4926,22 @@ function renderAcAllTable() {
     sessions = sessions.concat(fillLeaveDays(personSessions, cutoff, today, { userId: st['User'], name: st['Name'], designation: st['Designation'], shift: st['Shift Timing'] }));
   });
   sessions.sort((a, b) => b.dateObj - a.dateObj || a.name.localeCompare(b.name));
-  el.innerHTML = `<table><thead><tr><th>Staff</th><th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th><th>IN Photo</th><th>OUT Photo</th></tr></thead>
+  const ab = canMarkAbsent();
+  el.innerHTML = `<table><thead><tr><th>Staff</th><th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th><th>IN Photo</th><th>OUT Photo</th>${ab ? '<th></th>' : ''}</tr></thead>
   <tbody>${sessions.length ? sessions.map(s => s.synthetic ? `<tr style="opacity:.7;">
     <td style="font-weight:600;">${s.name}</td><td>${s.dateObj.toLocaleDateString()}</td>
     <td>—</td><td>—</td><td>—</td>
     <td style="font-size:12px;"><span class="pill" style="background:#fee2e2;color:#b91c1c;">Leave</span></td>
-    <td>—</td><td>—</td>
+    <td>—</td><td>—</td>${ab ? '<td></td>' : ''}
   </tr>` : `<tr>
     <td style="font-weight:600;">${s.name}</td><td>${s.dateObj.toLocaleDateString()}</td>
     <td><span class="pill ${s.inStatus==='Late'?'pill-warn':s.inTime?'pill-ok':'pill-mute'}">${s.inTime ? formatTimeWithDate(s.inTime) : '—'}</span>${s.inModifiedNote ? `<div style="font-size:10px;color:var(--orange-dark);font-weight:600;margin-top:2px;">✏️ modified</div>` : ''}</td>
     <td><span class="pill ${(s.outStatus==='Early Leave'||s.outStatus==='Overtime')?'pill-warn':s.outTime?'pill-ok':'pill-mute'}">${s.outTime ? formatTimeWithDate(s.outTime) : '—'}</span>${s.outModifiedNote ? `<div style="font-size:10px;color:var(--orange-dark);font-weight:600;margin-top:2px;">✏️ modified</div>` : ''}</td>
-    <td style="font-weight:700;color:var(--orange-dark);">${s.complete ? s.hours+'h' : '—'}</td>
-    <td style="font-size:12px;">${s.inStatus||'—'}${s.outStatus ? (' / '+s.outStatus) : ''}${dayStatusBadge(s.dayStatus)}</td>
+    <td style="font-weight:700;color:var(--orange-dark);">${hoursCellHtml(s)}</td>
+    <td style="font-size:12px;">${s.inStatus||'—'}${s.outStatus ? (' / '+s.outStatus) : ''}${dayStatusBadge(s.dayStatus)}${absentBadge(s)}</td>
     <td>${photoThumb(s.inPhoto)}</td>
-    <td>${photoThumb(s.outPhoto)}</td>
-  </tr>`).join('') : `<tr><td colspan="8" style="text-align:center;color:var(--ink-soft);padding:24px;">No records yet.</td></tr>`}</tbody></table>`;
+    <td>${photoThumb(s.outPhoto)}</td>${ab ? `<td>${absentBtnHtml(s.userId, localDateKey(s.dateObj))}</td>` : ''}
+  </tr>`).join('') : `<tr><td colspan="${ab ? 9 : 8}" style="text-align:center;color:var(--ink-soft);padding:24px;">No records yet.</td></tr>`}</tbody></table>`;
 }
 async function loadAcDay() {
   const userId = document.getElementById('acStaffSelect').value;
@@ -4903,7 +4954,12 @@ async function loadAcDay() {
   const dayRow = hist.find(r => localDateKey(r['Date']) === dateISO);
   const inTime = dayRow && dayRow['IN Time'] ? new Date(dayRow['IN Time']).toTimeString().slice(0,5) : '';
   const outTime = dayRow && dayRow['OUT Time'] ? new Date(dayRow['OUT Time']).toTimeString().slice(0,5) : '';
-  body.innerHTML = `
+  const daySess = dayRow ? pairAttendance([dayRow])[0] : null;
+  const absBox = daySess && daySess.inTime ? `<div class="card p-3 mb-3" style="background:#FFF8EF;font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+    <span>${daySess.complete ? `<b>${daySess.hours}h</b> · ${shiftLabel(daySess)}` : 'OUT baaki'}${absentBadge(daySess)}${absentNoteHtml(daySess)}</span>
+    ${canMarkAbsent() ? `<button class="btn btn-outline" style="padding:7px 12px;font-size:12.5px;color:#b91c1c;border-color:#FECACA;" onclick="openAbsentModal('${escHtml(userId)}','${dateISO}')">🚫 Absent / ½ shift</button>` : ''}
+  </div>` : '';
+  body.innerHTML = `${absBox}
   <div class="grid grid-cols-2 gap-3 mb-3">
     <div><label class="label">IN time</label><input id="acInTime" type="time" class="input" value="${inTime}"></div>
     <div><label class="label">OUT time</label><input id="acOutTime" type="time" class="input" value="${outTime}"></div>
@@ -4926,6 +4982,92 @@ async function saveAcDay(person, dateISO, btn) {
     window.__AC_ATTENDANCE = await api('getAttendance', {});
     renderAcAllTable();
   } catch (e) { toast(e.message, 'error'); if (btn) btnRestore(btn); }
+}
+/* ---------- 🆕 ABSENT MODAL (Admin / Hero / SuperAdmin) ---------- */
+let ABS = { staff: [], uid: '', date: '', day: null };
+function absStaffList() {
+  const src = (window.__AC_STAFF && window.__AC_STAFF.length) ? window.__AC_STAFF : (window.__AR_STAFF || STATE.staff || []);
+  return src.filter(s => !['Admin', 'SuperAdmin', 'Hero', 'Viewer'].includes(String(s['Permission'] || '').trim()));
+}
+async function openAbsentModal(userId, dateKey) {
+  if (!canMarkAbsent()) { toast('Absent sirf Admin / Hero / SuperAdmin laga sakte hain', 'error'); return; }
+  ABS.staff = absStaffList();
+  if (!ABS.staff.length) { try { const all = await api('getStaff', {}); ABS.staff = all.filter(s => !['Admin', 'SuperAdmin', 'Hero', 'Viewer'].includes(String(s['Permission'] || '').trim())); } catch (e) { toast(e.message, 'error'); return; } }
+  ABS.uid = userId || (ABS.staff[0] && ABS.staff[0]['User']) || '';
+  ABS.date = dateKey || currentBusinessDayKey();
+  showModal(`
+    <h3 style="font-size:17px;font-weight:800;margin:0 0 4px;">🚫 Absent lagao</h3>
+    <p style="font-size:12.5px;color:var(--ink-soft);margin:0 0 12px;">Asli IN/OUT time nahi badlega — sirf report mein din / shift kategi. Galti ho to baad mein hata sakte ho.</p>
+    <div class="grid grid-cols-2 gap-2 mb-3">
+      <div><label class="label">Staff</label><select id="absStaff" class="input" onchange="absLoad()">${ABS.staff.map(s => `<option value="${escHtml(s['User'])}" ${s['User'] === ABS.uid ? 'selected' : ''}>${escHtml(s['Name'])}</option>`).join('')}</select></div>
+      <div><label class="label">Date</label><input id="absDate" type="date" class="input" value="${ABS.date}" max="${currentBusinessDayKey()}" onchange="absLoad()"></div>
+    </div>
+    <div id="absBody"><div class="flex justify-center py-5"><div class="spinner spinner-dark" style="width:20px;height:20px;"></div></div></div>`);
+  absLoad();
+}
+async function freshAttendanceAll() {
+  const data = await api('getAttendance', {}, { skipCache: true });
+  API_MEM[ckey('getAttendance', {})] = { data, time: Date.now() };
+  return data || [];
+}
+async function absLoad() {
+  const uidEl = document.getElementById('absStaff'), dEl = document.getElementById('absDate'), body = document.getElementById('absBody');
+  if (!uidEl || !body) return;
+  const uid = uidEl.value, dateISO = dEl.value;
+  ABS.uid = uid; ABS.date = dateISO; ABS.day = null;
+  body.innerHTML = `<div class="flex justify-center py-5"><div class="spinner spinner-dark" style="width:20px;height:20px;"></div></div>`;
+  let rows;
+  try { rows = await api('getAttendance', { userId: uid }, { skipCache: true }); } catch (e) { body.innerHTML = `<div style="color:var(--red);font-size:12.5px;">${escHtml(e.message)}</div>`; return; }
+  if (!document.getElementById('absBody') || ABS.uid !== uid || ABS.date !== dateISO) return;
+  const day = pairAttendance((rows || []).filter(r => localDateKey(r['Date']) === dateISO))[0] || null;
+  ABS.day = day;
+  const person = ABS.staff.find(s => s['User'] === uid) || {};
+  if (!dateISO) { body.innerHTML = '<p style="font-size:13px;color:var(--ink-soft);">Date chuno.</p>'; return; }
+  if (!day || !day.inTime) {
+    body.innerHTML = `<div class="card p-3" style="background:#FEF2F2;border-color:#FECACA;font-size:13px;">Is din <b>${escHtml(person['Name'] || uid)}</b> ka IN punch hi nahi hai — ye din pehle se <b>Leave</b> gina ja raha hai. Absent lagane ki zaroorat nahi.</div>`;
+    return;
+  }
+  const dbl = day.workedShifts >= 2, cur = day.absentMark;
+  const opt = (val, title, sub, disabled) => `<label style="display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1.5px solid var(--line);border-radius:12px;margin-bottom:8px;cursor:${disabled ? 'not-allowed' : 'pointer'};opacity:${disabled ? .5 : 1};">
+      <input type="radio" name="absMode" value="${val}" ${disabled ? 'disabled' : ''} style="margin-top:3px;"><span><b style="font-size:13.5px;">${title}</b><br><span style="font-size:12px;color:var(--ink-soft);">${sub}</span></span></label>`;
+  const half = dbl ? Math.round(day.hours / day.workedShifts * 10) / 10 : 0;
+  body.innerHTML = `
+    <div class="card p-3 mb-3" style="background:#FFF8EF;font-size:13px;">
+      <div><b>${escHtml(person['Name'] || uid)}</b> · ${new Date(dateISO + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}</div>
+      <div style="margin-top:4px;">IN ${formatTimeWithDate(day.inTime)} → OUT ${day.outTime ? formatTimeWithDate(day.outTime) : '<b style="color:var(--red);">abhi nahi</b>'}</div>
+      <div style="margin-top:4px;">${day.complete ? `<b>${day.hours}h</b> kaam · ` : ''}<span class="pill ${dbl ? 'pill-warn' : 'pill-ok'}">${!day.complete ? 'OUT baaki' : (dbl ? '⚡ Double shift' : 'Single shift')}</span></div>
+      ${cur ? `<div style="margin-top:6px;">Abhi laga hai: ${absentBadge(day)}${absentNoteHtml(day)}</div>` : ''}
+    </div>
+    ${opt('full', '🚫 Poora din Absent', 'Present nahi gina jayega — 0 shift, 0 ghante.', cur === 'Full Day')}
+    ${opt('shift', '½ Double shift mein se 1 shift Absent', dbl ? `2 ki jagah 1 shift gini jayegi — ${day.hours}h mein se ${half}h. Din Present rahega.` : (!day.complete ? 'OUT punch ke baad hi pata chalega ki double shift hai.' : `Ye single shift hai (${day.hours}h). Double = ${DOUBLE_SHIFT_MIN_HOURS}h+ (jaise 15-16h).`), !dbl || cur === '1 Shift')}
+    ${cur ? opt('clear', '↩️ Absent hatao', 'Galti se laga tha — wapas normal attendance.', false) : ''}
+    <label class="label mt-2">Wajah ${cur ? '(hatane par optional)' : ''}</label>
+    <textarea id="absReason" class="input" rows="2" maxlength="300" placeholder="jaise: double shift ka 2nd half kaam nahi kiya / bina bataye chala gaya"></textarea>
+    <button class="btn btn-yellow w-full mt-3" onclick="saveAbsent(this)">Save</button>`;
+}
+async function saveAbsent(btn) {
+  const sel = document.querySelector('input[name="absMode"]:checked');
+  if (!sel) { toast('Option chuno', 'error'); return; }
+  const mode = sel.value, reason = (document.getElementById('absReason').value || '').trim();
+  if (mode !== 'clear' && !reason) { toast('Wajah likho', 'error'); document.getElementById('absReason').focus(); return; }
+  const day = ABS.day, person = ABS.staff.find(s => s['User'] === ABS.uid) || {};
+  const msg = mode === 'full' ? `${person['Name']} ka ${ABS.date} POORA DIN absent lagana hai?` : mode === 'shift' ? `${person['Name']} ki ${ABS.date} ki double shift (${day ? day.hours : ''}h) mein se 1 shift absent lagani hai?` : `${person['Name']} ka ${ABS.date} ka absent hatana hai?`;
+  if (!confirm(msg)) return;
+  btnSaving(btn, 'Saving…');
+  try {
+    const r = await api('markAbsent', { userId: ABS.uid, dateISO: ABS.date, mode, reason });
+    invalidateApiCache('getAttendance');
+    toast(mode === 'clear' ? 'Absent hata diya ✔' : (r.mark === 'Full Day' ? `${r.name} — poora din absent ✔` : `${r.name} — 1 shift absent ✔ (ab ${r.creditShifts} shift)`));
+    closeModal();
+    await refreshAfterAbsent();
+  } catch (e) { toast(e.message, 'error'); btnRestore(btn, 'Save'); }
+}
+async function refreshAfterAbsent() {
+  let all = [];
+  try { all = await freshAttendanceAll(); } catch (e) { return; }
+  if (STATE.page === 'attreport') { window.__AR_ATT = all; renderArBody(); }
+  else if (STATE.page === 'attcontrol') { window.__AC_ATTENDANCE = all; renderAcAllTable(); loadAcDay(); }
+  else if (STATE.page === 'reports') { REPORTS_DATA.attendance = all; renderReportsBody(); }
 }
 async function exportAttendanceCSV() {
   const from = document.getElementById('csvFrom').value;
@@ -5020,22 +5162,29 @@ function arCompute() {
     const sessions = pairAttendance(rows).filter(s => { const k = localDateKey(s.dateObj); return k >= AR.from && k <= AR.to; });
     const days = fillLeaveDays(sessions, from, to, { userId: st['User'], name: st['Name'], designation: st['Designation'], shift: st['Shift Timing'] })
       .sort((a, b) => a.dateObj - b.dateObj);
-    const sum = { present: 0, full: 0, outMissing: 0, leaves: 0, late: 0, early: 0, overtime: 0, hours: 0 };
+    const sum = { present: 0, full: 0, outMissing: 0, leaves: 0, absent: 0, halfCut: 0, shifts: 0, doubles: 0, late: 0, early: 0, overtime: 0, hours: 0, actualHours: 0 };
     days.forEach(d => {
-      d.kind = d.synthetic ? 'Leave' : (d.dayStatus === 'Leave' ? 'Leave (OUT nahi)' : (d.inTime && d.complete ? 'Present' : (d.inTime ? 'Present (OUT baaki)' : 'Leave')));
-      if (d.kind.startsWith('Leave')) sum.leaves++; else sum.present++;
-      if (d.complete) { sum.full++; sum.hours += d.hours || 0; }
+      // 🆕 Admin absent sabse pehle: Full Day → Absent, 1 Shift → Present (½ kata)
+      d.kind = d.synthetic ? 'Leave'
+        : isFullAbsent(d) ? 'Absent (Admin)'
+        : (d.absentMark === '1 Shift' ? 'Present (1 shift absent)'
+        : (d.dayStatus === 'Leave' ? 'Leave (OUT nahi)' : (d.inTime && d.complete ? 'Present' : (d.inTime ? 'Present (OUT baaki)' : 'Leave'))));
+      if (d.kind.startsWith('Absent')) sum.absent++; else if (d.kind.startsWith('Leave')) sum.leaves++; else sum.present++;
+      if (d.absentMark === '1 Shift' && !isFullAbsent(d)) sum.halfCut++;
+      sum.shifts += d.synthetic ? 0 : (d.creditShifts || 0);
+      if (!d.synthetic && d.creditShifts >= 2) sum.doubles++;
+      if (d.complete) { sum.actualHours += d.hours || 0; if (!isFullAbsent(d)) { sum.full++; sum.hours += d.creditHours || 0; } }
       if (d.inTime && !d.outTime) sum.outMissing++;
       if (d.inStatus === 'Late') sum.late++;
       if (d.outStatus === 'Early Leave') sum.early++;
       if (d.outStatus === 'Overtime') sum.overtime++;
     });
-    sum.hours = Math.round(sum.hours * 10) / 10;
+    sum.hours = Math.round(sum.hours * 10) / 10; sum.actualHours = Math.round(sum.actualHours * 10) / 10;
     sum.avg = sum.full ? Math.round(sum.hours / sum.full * 10) / 10 : 0;
     return { st, days, sum };
   });
-  const T = { staff: people.length, present: 0, leaves: 0, full: 0, outMissing: 0, late: 0, early: 0, hours: 0 };
-  people.forEach(p => { ['present', 'leaves', 'full', 'outMissing', 'late', 'early', 'hours'].forEach(k => T[k] += p.sum[k]); });
+  const T = { staff: people.length, present: 0, leaves: 0, absent: 0, halfCut: 0, shifts: 0, doubles: 0, full: 0, outMissing: 0, late: 0, early: 0, hours: 0 };
+  people.forEach(p => { ['present', 'leaves', 'absent', 'halfCut', 'shifts', 'doubles', 'full', 'outMissing', 'late', 'early', 'hours'].forEach(k => T[k] += p.sum[k]); });
   T.hours = Math.round(T.hours * 10) / 10;
   return { totalDays, people, T };
 }
@@ -5046,10 +5195,11 @@ function renderArBody() {
   const { totalDays, people, T } = arCompute();
   const one = AR.staff !== 'all' ? people[0] : null;
   const kindPill = (k) => k === 'Present' ? 'pill-ok' : (k.startsWith('Present') ? 'pill-warn' : 'pill-bad');
+  const ab = canMarkAbsent();
   const banner = `<div class="card p-4 mb-4" style="background:linear-gradient(135deg,#FFF3E4,#FFFBF3);border-color:#F2D9BF;">
     <div style="font-family:'Poppins',sans-serif;font-weight:800;font-size:17px;">${one ? escHtml(one.st['Name']) + ' — ' + escHtml(one.st['Designation'] || '') : 'Sabhi Staff'}</div>
     <div style="color:var(--ink-soft);font-size:13px;margin-top:2px;"><b>${arDate(AR.from)}</b> se <b>${arDate(AR.to)}</b> tak · ${totalDays} din${one ? ' · Shift: ' + escHtml(one.st['Shift Timing'] || '') : ''}</div>
-    <div style="font-size:14px;margin-top:8px;">In ${totalDays} dino mein ${one ? '' : 'sabhi ne milkar '}<b>${T.present} din present</b>, <b>${T.leaves} leave</b> aur <b style="color:var(--orange-dark);">${T.hours} ghante</b> kaam kiya.</div>
+    <div style="font-size:14px;margin-top:8px;">In ${totalDays} dino mein ${one ? '' : 'sabhi ne milkar '}<b>${T.present} din present</b> (${T.shifts} shift), <b>${T.leaves} leave</b>${T.absent ? `, <b style="color:#b91c1c;">${T.absent} absent</b>` : ''}${T.halfCut ? `, <b style="color:#92400e;">${T.halfCut} baar ½ shift kati</b>` : ''} aur <b style="color:var(--orange-dark);">${T.hours} ghante</b> kaam kiya.</div>
   </div>`;
   const cards = `<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
     ${statCard('Present Days', T.present, one ? 'din aaye' : 'sab staff milake', '🟢')}
@@ -5058,28 +5208,32 @@ function renderArBody() {
     ${statCard('Total Hours', T.hours + 'h', one ? 'avg ' + people[0].sum.avg + 'h/din' : people.length + ' staff', '⏱️')}
     ${statCard('Late Days', T.late, 'der se aaye', '⚠️')}
     ${statCard('OUT Missing', T.outMissing, 'OUT punch nahi', '❗')}
-  </div>`;
+    ${statCard('Total Shifts', T.shifts, T.doubles + ' double shift din', '🔁')}
+    ${statCard('Absent (Admin)', T.absent, T.halfCut ? T.halfCut + ' din ½ shift kati' : 'admin ne lagaya', '🚫')}
+  </div>
+  ${ab ? `<button class="btn btn-outline w-full mb-4" style="padding:12px;color:#b91c1c;border-color:#FECACA;font-weight:700;" onclick="openAbsentModal(${one ? `'${escHtml(one.st['User'])}'` : "''"}, '')">🚫 Absent lagao — poora din ya double shift mein se 1 shift</button>` : ''}`;
   const summary = one ? '' : `<h3 style="font-size:15px;font-weight:700;margin:0 0 8px;">Staff-wise Summary</h3>
-  <div class="card p-0 overflow-x-auto mb-5"><table><thead><tr><th class="sticky-col">Name</th><th>Designation</th><th>Present</th><th>Leaves</th><th>Full Days</th><th>OUT Missing</th><th>Late</th><th>Early Leave</th><th>Total Hours</th><th>Avg/Din</th><th></th></tr></thead><tbody>
+  <div class="card p-0 overflow-x-auto mb-5"><table><thead><tr><th class="sticky-col">Name</th><th>Designation</th><th>Present</th><th>Shifts</th><th>Leaves</th><th>Absent</th><th>Full Days</th><th>OUT Missing</th><th>Late</th><th>Early Leave</th><th>Total Hours</th><th>Avg/Din</th><th></th></tr></thead><tbody>
     ${people.map(p => `<tr><td class="sticky-col" style="font-weight:600;">${escHtml(p.st['Name'])}</td><td>${escHtml(p.st['Designation'] || '')}</td>
-      <td><b style="color:var(--green);">${p.sum.present}</b></td><td>${p.sum.leaves ? `<span class="pill pill-bad">${p.sum.leaves}</span>` : '0'}</td><td>${p.sum.full}</td><td>${p.sum.outMissing || 0}</td>
+      <td><b style="color:var(--green);">${p.sum.present}</b></td><td>${p.sum.shifts}${p.sum.doubles ? ` <span style="font-size:11px;color:var(--ink-soft);">(${p.sum.doubles}×2)</span>` : ''}</td><td>${p.sum.leaves ? `<span class="pill pill-bad">${p.sum.leaves}</span>` : '0'}</td><td>${p.sum.absent ? `<span class="pill" style="background:#7f1d1d;color:#fff;">${p.sum.absent}</span>` : '0'}${p.sum.halfCut ? ` <span class="pill" style="background:#fde68a;color:#92400e;">½×${p.sum.halfCut}</span>` : ''}</td><td>${p.sum.full}</td><td>${p.sum.outMissing || 0}</td>
       <td>${p.sum.late ? `<span class="pill pill-warn">${p.sum.late}</span>` : '0'}</td><td>${p.sum.early || 0}</td>
       <td style="font-weight:700;color:var(--orange-dark);">${p.sum.hours}h</td><td>${p.sum.avg}h</td>
       <td><button class="btn btn-ghost" style="padding:4px 8px;font-size:12px;" onclick="AR.staff='${escHtml(p.st['User'])}';renderAttReport()">Dekho →</button></td></tr>`).join('')}
-    <tr style="background:#FFF3E4;font-weight:800;"><td class="sticky-col" style="background:#FFF3E4;">TOTAL</td><td>${people.length} staff</td><td>${T.present}</td><td>${T.leaves}</td><td>${T.full}</td><td>${T.outMissing}</td><td>${T.late}</td><td>${T.early}</td><td style="color:var(--orange-dark);">${T.hours}h</td><td></td><td></td></tr>
+    <tr style="background:#FFF3E4;font-weight:800;"><td class="sticky-col" style="background:#FFF3E4;">TOTAL</td><td>${people.length} staff</td><td>${T.present}</td><td>${T.shifts}</td><td>${T.leaves}</td><td>${T.absent}${T.halfCut ? ' + ½×' + T.halfCut : ''}</td><td>${T.full}</td><td>${T.outMissing}</td><td>${T.late}</td><td>${T.early}</td><td style="color:var(--orange-dark);">${T.hours}h</td><td></td><td></td></tr>
   </tbody></table></div>`;
   const dayRows = (list) => list.map(x => `<tr>
       ${one ? '' : `<td style="font-weight:600;">${escHtml(x.p.st['Name'])}</td>`}
       <td>${x.d.dateObj.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })}</td>
       <td>${x.d.inTime ? formatTimeWithDate(x.d.inTime) : '—'}</td><td>${x.d.outTime ? formatTimeWithDate(x.d.outTime) : '—'}</td>
-      <td style="font-weight:700;color:var(--orange-dark);">${x.d.complete ? x.d.hours + 'h' : '—'}</td>
-      <td><span class="pill ${kindPill(x.d.kind)}">${x.d.kind}</span>${x.d.inStatus === 'Late' ? ' <span class="pill pill-warn">Late</span>' : ''}${x.d.outStatus === 'Early Leave' ? ' <span class="pill pill-warn">Early</span>' : ''}</td></tr>`).join('');
+      <td style="font-weight:700;color:var(--orange-dark);">${hoursCellHtml(x.d)}${x.d.workedShifts >= 2 ? '<div style="font-size:10.5px;color:var(--ink-soft);font-weight:600;">double</div>' : ''}</td>
+      <td><span class="pill ${kindPill(x.d.kind)}">${x.d.kind}</span>${x.d.inStatus === 'Late' ? ' <span class="pill pill-warn">Late</span>' : ''}${x.d.outStatus === 'Early Leave' ? ' <span class="pill pill-warn">Early</span>' : ''}${absentNoteHtml(x.d)}</td>
+      ${ab ? `<td>${x.d.synthetic ? '' : absentBtnHtml(x.p.st['User'], localDateKey(x.d.dateObj))}</td>` : ''}</tr>`).join('');
   const flat = [];
   people.forEach(p => p.days.forEach(d => flat.push({ p, d })));
   if (!one) flat.sort((a, b) => b.d.dateObj - a.d.dateObj || a.p.st['Name'].localeCompare(b.p.st['Name']));
-  const dayTable = `<table><thead><tr>${one ? '' : '<th>Name</th>'}<th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th></tr></thead><tbody>
-    ${flat.length ? dayRows(flat) : `<tr><td colspan="6" style="text-align:center;color:var(--ink-soft);padding:20px;">Is range mein koi record nahi.</td></tr>`}
-    ${one ? `<tr style="background:#FFF3E4;font-weight:800;"><td>TOTAL</td><td colspan="2">${T.present} present · ${T.leaves} leave</td><td style="color:var(--orange-dark);">${T.hours}h</td><td></td></tr>` : ''}
+  const dayTable = `<table><thead><tr>${one ? '' : '<th>Name</th>'}<th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th>${ab ? '<th></th>' : ''}</tr></thead><tbody>
+    ${flat.length ? dayRows(flat) : `<tr><td colspan="7" style="text-align:center;color:var(--ink-soft);padding:20px;">Is range mein koi record nahi.</td></tr>`}
+    ${one ? `<tr style="background:#FFF3E4;font-weight:800;"><td>TOTAL</td><td colspan="2">${T.present} present (${T.shifts} shift) · ${T.leaves} leave${T.absent ? ' · ' + T.absent + ' absent' : ''}</td><td style="color:var(--orange-dark);">${T.hours}h</td><td></td></tr>` : ''}
   </tbody></table>`;
   body.innerHTML = banner + cards + summary + (one
     ? `<h3 style="font-size:15px;font-weight:700;margin:0 0 8px;">Din-wise</h3><div class="card p-0 overflow-x-auto">${dayTable}</div>`
@@ -5108,7 +5262,7 @@ async function downloadAttExcel(btn) {
       tot: { font: { bold: true }, fill: { fgColor: { rgb: CREAM } }, border: bd, alignment: { horizontal: 'center' } },
       totL: { font: { bold: true }, fill: { fgColor: { rgb: CREAM } }, border: bd },
     };
-    const kindStyle = (k) => ({ border: bd, alignment: { horizontal: 'center' }, font: { bold: true }, fill: { fgColor: { rgb: k === 'Present' ? GREEN : (k.startsWith('Present') ? YEL : RED) } } });
+    const kindStyle = (k) => ({ border: bd, alignment: { horizontal: 'center' }, font: { bold: true, color: { rgb: k.startsWith('Absent') ? 'FFFFFF' : '000000' } }, fill: { fgColor: { rgb: k === 'Present' ? GREEN : (k.startsWith('Present') ? YEL : (k.startsWith('Absent') ? '7F1D1D' : RED)) } } });
     const C = (v, s) => ({ v: v === undefined || v === null ? '' : v, t: typeof v === 'number' ? 'n' : 's', s });
     const period = `${arDate(AR.from)} se ${arDate(AR.to)} tak (${totalDays} din)`;
     const who = one ? `${one.st['Name']} — ${one.st['Designation'] || ''} (Shift: ${one.st['Shift Timing'] || ''})` : `Sabhi Staff (${people.length})`;
@@ -5120,19 +5274,19 @@ async function downloadAttExcel(btn) {
     A.push([C('Staff: ' + who, st.sub)]);
     A.push([C('Report banayi: ' + new Date().toLocaleString('en-GB') + ' · by ' + (STATE.user ? STATE.user.name : ''), st.sub)]);
     A.push([]);
-    A.push([C('Present Days', st.lbl), C('Leaves', st.lbl), C('Full IN-OUT Days', st.lbl), C('OUT Missing', st.lbl), C('Late Days', st.lbl), C('Total Hours', st.lbl)]);
-    A.push([C(T.present, st.big), C(T.leaves, st.big), C(T.full, st.big), C(T.outMissing, st.big), C(T.late, st.big), C(T.hours, st.big)]);
-    A.push([C(`${period} mein ${one ? one.st['Name'] + ' ne' : 'sabhi staff ne milkar'} ${T.present} din present, ${T.leaves} leave aur ${T.hours} ghante kaam kiya.`, { font: { bold: true, sz: 12 } })]);
+    A.push([C('Present Days', st.lbl), C('Leaves', st.lbl), C('Full IN-OUT Days', st.lbl), C('OUT Missing', st.lbl), C('Late Days', st.lbl), C('Total Hours', st.lbl), C('Total Shifts', st.lbl), C('Absent (Admin)', st.lbl), C('½ Shift Kati', st.lbl)]);
+    A.push([C(T.present, st.big), C(T.leaves, st.big), C(T.full, st.big), C(T.outMissing, st.big), C(T.late, st.big), C(T.hours, st.big), C(T.shifts, st.big), C(T.absent, st.big), C(T.halfCut, st.big)]);
+    A.push([C(`${period} mein ${one ? one.st['Name'] + ' ne' : 'sabhi staff ne milkar'} ${T.present} din present (${T.shifts} shift), ${T.leaves} leave${T.absent ? ', ' + T.absent + ' absent' : ''} aur ${T.hours} ghante kaam kiya.`, { font: { bold: true, sz: 12 } })]);
     A.push([]);
-    const H = ['S.No', 'Name', 'Designation', 'Shift', 'Total Din', 'Present Days', 'Full IN-OUT Days', 'OUT Missing', 'Leaves', 'Late Days', 'Early Leave', 'Overtime', 'Total Hours', 'Avg Hours / Din'];
+    const H = ['S.No', 'Name', 'Designation', 'Shift', 'Total Din', 'Present Days', 'Full IN-OUT Days', 'OUT Missing', 'Leaves', 'Late Days', 'Early Leave', 'Overtime', 'Total Hours', 'Avg Hours / Din', 'Total Shifts', 'Double Shift Din', 'Absent (Admin)', '½ Shift Kati'];
     const headRow = A.length;
     A.push(H.map(h => C(h, st.head)));
     people.forEach((p, i) => A.push([C(i + 1, st.num), C(p.st['Name'], st.cell), C(p.st['Designation'] || '', st.cell), C(p.st['Shift Timing'] || '', st.cell), C(totalDays, st.num),
-      C(p.sum.present, st.num), C(p.sum.full, st.num), C(p.sum.outMissing, st.num), C(p.sum.leaves, st.num), C(p.sum.late, st.num), C(p.sum.early, st.num), C(p.sum.overtime, st.num), C(p.sum.hours, st.num), C(p.sum.avg, st.num)]));
-    A.push([C('', st.totL), C('TOTAL', st.totL), C(people.length + ' staff', st.totL), C('', st.totL), C('', st.tot), C(T.present, st.tot), C(T.full, st.tot), C(T.outMissing, st.tot), C(T.leaves, st.tot), C(T.late, st.tot), C(T.early, st.tot), C('', st.tot), C(T.hours, st.tot), C(T.full ? Math.round(T.hours / T.full * 10) / 10 : 0, st.tot)]);
+      C(p.sum.present, st.num), C(p.sum.full, st.num), C(p.sum.outMissing, st.num), C(p.sum.leaves, st.num), C(p.sum.late, st.num), C(p.sum.early, st.num), C(p.sum.overtime, st.num), C(p.sum.hours, st.num), C(p.sum.avg, st.num), C(p.sum.shifts, st.num), C(p.sum.doubles, st.num), C(p.sum.absent, st.num), C(p.sum.halfCut, st.num)]));
+    A.push([C('', st.totL), C('TOTAL', st.totL), C(people.length + ' staff', st.totL), C('', st.totL), C('', st.tot), C(T.present, st.tot), C(T.full, st.tot), C(T.outMissing, st.tot), C(T.leaves, st.tot), C(T.late, st.tot), C(T.early, st.tot), C('', st.tot), C(T.hours, st.tot), C(T.full ? Math.round(T.hours / T.full * 10) / 10 : 0, st.tot), C(T.shifts, st.tot), C(T.doubles, st.tot), C(T.absent, st.tot), C(T.halfCut, st.tot)]);
     const ws1 = X.utils.aoa_to_sheet(A);
-    ws1['!merges'] = [0, 1, 2, 3, 7].map(r => ({ s: { r, c: 0 }, e: { r, c: 13 } }));
-    ws1['!cols'] = [6, 22, 18, 20, 9, 10, 11, 10, 8, 9, 10, 9, 11, 11].map(w => ({ wch: w }));
+    ws1['!merges'] = [0, 1, 2, 3, 7].map(r => ({ s: { r, c: 0 }, e: { r, c: 17 } }));
+    ws1['!cols'] = [6, 22, 18, 20, 9, 10, 11, 10, 8, 9, 10, 9, 11, 11, 10, 11, 11, 11].map(w => ({ wch: w }));
     ws1['!rows'] = []; ws1['!rows'][0] = { hpt: 28 }; ws1['!rows'][6] = { hpt: 24 }; ws1['!rows'][headRow] = { hpt: 32 };
 
     // ---------- Sheet 2: Day-wise ----------
@@ -5140,19 +5294,20 @@ async function downloadAttExcel(btn) {
     B.push([C("Din-wise Attendance — " + period, st.title)]);
     B.push([C('Staff: ' + who, st.sub)]);
     B.push([]);
-    const H2 = ['Name', 'Designation', 'Date', 'Din', 'IN', 'OUT', 'Hours', 'Status', 'IN Status', 'OUT Status'];
+    const H2 = ['Name', 'Designation', 'Date', 'Din', 'IN', 'OUT', 'Hours', 'Status', 'IN Status', 'OUT Status', 'Shift Gini', 'Asli Hours', 'Absent Wajah / Kisne'];
     B.push(H2.map(h => C(h, st.head)));
     people.forEach(p => {
       p.days.forEach(d => B.push([C(p.st['Name'], st.cell), C(p.st['Designation'] || '', st.cell), C(d.dateObj.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), st.num),
         C(d.dateObj.toLocaleDateString('en-GB', { weekday: 'short' }), st.num), C(arTime(d.inTime), st.num), C(arTime(d.outTime), st.num),
-        C(d.complete ? d.hours : '', st.num), C(d.kind, kindStyle(d.kind)), C(d.inStatus || '', st.num), C(d.outStatus || '', st.num)]));
-      B.push([C(p.st['Name'] + ' — TOTAL', st.totL), C('', st.totL), C(`${p.sum.present} present`, st.tot), C(`${p.sum.leaves} leave`, st.tot), C(`${p.sum.full} full`, st.tot), C('', st.tot), C(p.sum.hours, st.tot), C('', st.tot), C(p.sum.late ? p.sum.late + ' late' : '', st.tot), C('', st.tot)]);
+        C(d.complete ? d.creditHours : '', st.num), C(d.kind, kindStyle(d.kind)), C(d.inStatus || '', st.num), C(d.outStatus || '', st.num),
+        C(d.synthetic ? 0 : (d.creditShifts || 0), st.num), C(d.complete ? d.hours : '', st.num), C(d.absentMark ? `${d.absentReason || ''}${d.absentBy ? ' — ' + d.absentBy : ''}` : '', st.cell)]));
+      B.push([C(p.st['Name'] + ' — TOTAL', st.totL), C('', st.totL), C(`${p.sum.present} present`, st.tot), C(`${p.sum.leaves} leave`, st.tot), C(`${p.sum.full} full`, st.tot), C(p.sum.absent ? p.sum.absent + ' absent' : '', st.tot), C(p.sum.hours, st.tot), C('', st.tot), C(p.sum.late ? p.sum.late + ' late' : '', st.tot), C('', st.tot), C(p.sum.shifts, st.tot), C(p.sum.actualHours, st.tot), C(p.sum.halfCut ? '½ shift kati ×' + p.sum.halfCut : '', st.tot)]);
       B.push([]);
     });
-    if (!one) B.push([C('GRAND TOTAL', st.title), C('', st.title), C(`${T.present} present`, st.title), C(`${T.leaves} leave`, st.title), C(`${T.full} full`, st.title), C('', st.title), C(T.hours, st.title), C('', st.title), C('', st.title), C('', st.title)]);
+    if (!one) B.push([C('GRAND TOTAL', st.title), C('', st.title), C(`${T.present} present`, st.title), C(`${T.leaves} leave`, st.title), C(`${T.full} full`, st.title), C('', st.title), C(T.hours, st.title), C('', st.title), C('', st.title), C('', st.title), C(T.shifts, st.title), C('', st.title), C(T.absent ? T.absent + ' absent' : '', st.title)]);
     const ws2 = X.utils.aoa_to_sheet(B);
-    ws2['!merges'] = [0, 1].map(r => ({ s: { r, c: 0 }, e: { r, c: 9 } }));
-    ws2['!cols'] = [22, 18, 13, 7, 10, 10, 8, 18, 11, 12].map(w => ({ wch: w }));
+    ws2['!merges'] = [0, 1].map(r => ({ s: { r, c: 0 }, e: { r, c: 12 } }));
+    ws2['!cols'] = [22, 18, 13, 7, 10, 10, 8, 22, 11, 12, 9, 10, 34].map(w => ({ wch: w }));
     ws2['!rows'] = []; ws2['!rows'][0] = { hpt: 26 }; ws2['!rows'][3] = { hpt: 22 };
 
     const wb = X.utils.book_new();
@@ -5166,10 +5321,10 @@ async function downloadAttExcel(btn) {
 }
 function downloadAttCSV() {
   const { people } = arCompute();
-  const rows = [['Name', 'Designation', 'Date', 'IN', 'OUT', 'Hours', 'Status', 'IN Status', 'OUT Status']];
+  const rows = [['Name', 'Designation', 'Date', 'IN', 'OUT', 'Hours', 'Status', 'IN Status', 'OUT Status', 'Shift Gini', 'Asli Hours', 'Absent Wajah / Kisne']];
   people.forEach(p => {
-    p.days.forEach(d => rows.push([p.st['Name'], p.st['Designation'] || '', localDateKey(d.dateObj), arTime(d.inTime), arTime(d.outTime), d.complete ? d.hours : '', d.kind, d.inStatus || '', d.outStatus || '']));
-    rows.push([p.st['Name'] + ' TOTAL', '', `${p.sum.present} present / ${p.sum.leaves} leave`, '', '', p.sum.hours, '', '', '']);
+    p.days.forEach(d => rows.push([p.st['Name'], p.st['Designation'] || '', localDateKey(d.dateObj), arTime(d.inTime), arTime(d.outTime), d.complete ? d.creditHours : '', d.kind, d.inStatus || '', d.outStatus || '', d.synthetic ? 0 : (d.creditShifts || 0), d.complete ? d.hours : '', d.absentMark ? `${d.absentReason || ''}${d.absentBy ? ' — ' + d.absentBy : ''}` : '']));
+    rows.push([p.st['Name'] + ' TOTAL', '', `${p.sum.present} present / ${p.sum.leaves} leave / ${p.sum.absent} absent`, '', '', p.sum.hours, '', '', '', p.sum.shifts, p.sum.actualHours, p.sum.halfCut ? '½ shift kati x' + p.sum.halfCut : '']);
   });
   const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }));
@@ -5552,10 +5707,10 @@ async function buildReport(k) {
     Object.assign(AR, { from: RC.from, to: RC.to, staff: 'all' });
     const { totalDays, people, T } = arCompute();
     Object.assign(AR, save); window.__AR_STAFF = sS; window.__AR_ATT = sA;
-    return { title: 'Attendance Summary', subtitle: `${range} (${totalDays} din)`, file: 'Attendance_Summary', summary: [['Staff', people.length], ['Present days', T.present], ['Leaves', T.leaves], ['Total hours', T.hours + 'h'], ['Late', T.late]],
-      cols: ['#', 'Name', 'Designation', 'Present', 'Leaves', 'Full Days', 'OUT Missing', 'Late', 'Early', 'Hours', 'Avg/Din'],
-      rows: people.map((p, i) => [i + 1, p.st['Name'], p.st['Designation'] || '', p.sum.present, p.sum.leaves, p.sum.full, p.sum.outMissing, p.sum.late, p.sum.early, p.sum.hours, p.sum.avg]),
-      total: ['', 'TOTAL', people.length + ' staff', T.present, T.leaves, T.full, T.outMissing, T.late, T.early, T.hours, ''] };
+    return { title: 'Attendance Summary', subtitle: `${range} (${totalDays} din)`, file: 'Attendance_Summary', summary: [['Staff', people.length], ['Present days', T.present], ['Total shifts', T.shifts], ['Leaves', T.leaves], ['Absent (Admin)', T.absent], ['Total hours', T.hours + 'h'], ['Late', T.late]],
+      cols: ['#', 'Name', 'Designation', 'Present', 'Shifts', 'Leaves', 'Absent', '½ Shift Kati', 'Full Days', 'OUT Missing', 'Late', 'Early', 'Hours', 'Avg/Din'],
+      rows: people.map((p, i) => [i + 1, p.st['Name'], p.st['Designation'] || '', p.sum.present, p.sum.shifts, p.sum.leaves, p.sum.absent, p.sum.halfCut, p.sum.full, p.sum.outMissing, p.sum.late, p.sum.early, p.sum.hours, p.sum.avg]),
+      total: ['', 'TOTAL', people.length + ' staff', T.present, T.shifts, T.leaves, T.absent, T.halfCut, T.full, T.outMissing, T.late, T.early, T.hours, ''] };
   }
   // activity
   const [demands, wh, mp, staff] = await Promise.all([api('getDemands', {}), api('getWarehouseEntries', {}), api('getManualPurchases', {}), api('getStaff', {})]);
